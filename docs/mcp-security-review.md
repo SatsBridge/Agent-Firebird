@@ -246,6 +246,16 @@ Verified: unit tests, including a refused batch that sends no prepare request.
 Not run: Compose smoke and live E2E. Reading the Safe state on chain stays open
 as M4.
 
+## Vault login parameters, 2026-12-03
+
+The vault login failed against real backends: they copy the stream query into
+the login LNURL, and the check refused every `_ext_*` parameter. The login now
+accepts `_ext_sb_prepare=no` and `_ext_sb_type=userOp`, each at most once.
+Other values and parameters are refused, and an operation LNURL may carry none.
+The test backend now builds the login LNURL in the same form.
+
+Verified: unit tests, and a login against a local lnurl2evm testnet3 stack.
+
 ## Hardening backlog
 
 Opened 2026-12-03. These items are not done. The [policy engine plan](policy-engine-plan.md)

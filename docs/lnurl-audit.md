@@ -40,7 +40,9 @@ npm test -- --runInBand --coverage \
    Firebird validates HTTP(S), forbids credentials/fragments, requires HTTPS
    outside loopback/Docker service names, and compares the complete origin.
    Signed challenges must be exactly 32 bytes, unambiguous and bound to the
-   validated hash/action. Automatic `_ext_*` operations are refused.
+   validated hash/action. A login may carry only `_ext_sb_prepare=no` and
+   `_ext_sb_type=userOp`; other `_ext_*` parameters, and any of them on an
+   operation, are refused.
 2. **High: redirects can escape the validation boundary.**
    The reference SSE, preparation and receipt requests omit `redirect: error`.
    A same-origin redirect can carry a bearer into an unvalidated path, and a

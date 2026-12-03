@@ -81,3 +81,12 @@ for (const to of [safeAddress, safeAddress.toLowerCase()]) test(`operation rejec
   const response = prepareSchema.parse(prepared(base, batchCalls));
   assert.throws(() => validatePrepared(response, safe, safeAddress, batchCalls, base), /self_call/);
 });
+const login = extras => authUrl(encodeLnurl(`${base}/login?tag=login&k1=${"ab".repeat(32)}&action=register${extras}`), { base, k1: "ab".repeat(32), action: "register" });
+for (const extras of ["", "&_ext_sb_prepare=no", "&_ext_sb_prepare=no&_ext_sb_type=userOp"]) test(`login accepts backend extras ${extras}`, () => assert.ok(login(extras)));
+for (const extras of [
+  "&_ext_sb_prepare=yes", "&_ext_sb_type=custom", "&_ext_sb_calls=[]", "&_ext_sb_gas=1",
+  "&_ext_sb_prepare=no&_ext_sb_prepare=no", "&_ext_sb_type=userOp&_ext_sb_type=userOp",
+]) test(`login refuses backend extras ${extras}`, () => assert.throws(() => login(extras)));
+test("operation signing refuses the login extras", () => {
+  assert.throws(() => authUrl(encodeLnurl(`${base}/commit?tag=login&k1=${"ab".repeat(32)}&action=auth&_ext_sb_prepare=no`), { base, k1: "ab".repeat(32), action: "auth" }));
+});

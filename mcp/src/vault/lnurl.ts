@@ -2,6 +2,8 @@ import { bech32 } from "bech32";
 
 export class VaultError extends Error {}
 
+const LOGIN_EXTRAS = new Map([["_ext_sb_prepare", "no"], ["_ext_sb_type", "userOp"]]);
+
 export function serviceUrl(raw: string): URL {
   const url = new URL(raw);
   const local = url.hostname === "[::1]" || /^127\./.test(url.hostname)
@@ -35,7 +37,8 @@ export function authUrl(lnurl: string, expected?: { base: string; k1: string; ac
       ownUrl(url.href, expected.base);
       if (k1.toLowerCase() !== expected.k1.replace(/^0x/i, "").toLowerCase()
         || action !== expected.action
-        || [...url.searchParams.keys()].some(key => key.startsWith("_ext_"))) throw new Error();
+        || [...url.searchParams].some(([key, value]) => key.startsWith("_ext_")
+          && (action !== "register" || LOGIN_EXTRAS.get(key) !== value || url.searchParams.getAll(key).length > 1))) throw new Error();
     }
     return url;
   } catch {

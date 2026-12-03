@@ -15,6 +15,7 @@ export function feeInvoice(timestamp = Math.floor(Date.now() / 1000), expiry = 3
   const toWords = (number, count) => Array.from({ length: count }, (_, i) => Math.floor(number / 32 ** (count - i - 1)) % 32);
   return bech32.encode("lntb100n", [...toWords(timestamp, 7), 6, 0, 2, ...toWords(expiry, 2), ...Array(104).fill(0)], 16384);
 }
+export const loginLnurl = (base, extras = "&_ext_sb_prepare=no&_ext_sb_type=userOp") => encodeLnurl(`${base}/login?tag=login&k1=${sessionK1}&action=register${extras}`);
 export const calls = [{ to: zeroAddress, value: "0", data: "0x" }];
 export const json = (res, value, status = 200) => { res.writeHead(status, { "content-type": "application/json" }); res.end(JSON.stringify(value)); };
 export function prepared(base, calls, patch = {}) {
@@ -56,7 +57,7 @@ export async function backend() {
       res.on("close", () => streams.delete(res));
       res.write(`: heartbeat\n\ndata: {invalid}\n\n`);
       res.write(`data: ${JSON.stringify({ type: "init", sessionK1, chainId: 11155111,
-        signSessionK1Lnurl: encodeLnurl(`${base}/login?tag=login&k1=${sessionK1}&action=register`), ...state.initPatch })}\n\n`);
+        signSessionK1Lnurl: loginLnurl(base, state.loginExtras), ...state.initPatch })}\n\n`);
     } else if (req.url === "/prepare") {
       const calls = JSON.parse(new URLSearchParams(body).get("calls"));
       state.lastPrepared = prepared(base, calls, state.operationPatch);
@@ -76,7 +77,7 @@ export async function backend() {
     async lnurlAuth(lnurl) {
       if (state.signError) throw state.signError;
       state.signs++;
-      if (lnurl === encodeLnurl(`${base}/login?tag=login&k1=${sessionK1}&action=register`)) {
+      if (lnurl === loginLnurl(base, state.loginExtras)) {
         send({ type: "prepareLogin", sessionK1, counterpartyKey: ownerKey, counterpartyAddress: ownerAddress, ...state.ownerPatch });
         send({ type: "logined", accAbstType: "safe", accAbstAddress: safeAddress, accAbstParams: rawSafe,
           accAbstDeployed: false, prepareUserOpUrl: `${base}/prepare`, receiptsUrl: `${base}/receipts`,
