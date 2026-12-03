@@ -27,3 +27,13 @@
   to free ports with `-p <name>-smoke`, else the published ports collide.
 - A vault backend that is unreachable makes `vault_status` wait for the 75 s
   login timeout. Give stdio smoke drivers a timeout above that.
+
+## 2026-12-03 — phoenixd-mcp-server feature port
+- Read phoenixd's own `Api.kt`/`JsonSerializers.kt` at the pinned tag
+  (`gh api repos/ACINQ/phoenixd/contents/...?ref=v0.9.3`) before you add a
+  tool: `sendtoaddress`/`bumpfee` answer HTTP 200 text, and description max
+  is 128. The reference MCP did not show either.
+- An exploratory curl to a pay endpoint pays when it works. Do diagnostics of
+  spend endpoints with the smallest amount and one call, not two variants.
+- First `paylnaddress` from a container can fail once (resolution); later
+  calls pass. Treat as unknown, reconcile with list_outgoing, then rerun.

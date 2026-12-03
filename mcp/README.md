@@ -1,24 +1,50 @@
 # Phoenixd MCP
 
-This service exposes thirteen Phoenixd operations over MCP stdio, plus five
+This service exposes 21 Phoenixd tools over MCP stdio, plus five
 optional LNURL vault tools. It uses the
 wallet already defined in the root Compose file. The intended deployment is
 one trusted local operator on the existing Bitcoin testnet3 stack.
 
 The client validates responses, uses HTTP Basic authentication, enforces
 request deadlines and rejects redirects. Payment responses distinguish success,
-failure and unknown outcomes. Callers must reconcile unknown outcomes with
-`get_outgoing_by_hash` before retrying. `get_incoming_by_hash` tells if an
+failure and unknown outcomes. Callers must reconcile unknown outcomes before
+retrying: `get_outgoing_by_hash` for an invoice; `list_outgoing` with
+`includeUnsuccessful` for an offer or a Lightning address, because phoenixd
+finds the hash only during payment; a new `splice_out` or `splice_cpfp` row in
+`list_outgoing` for `pay_on_chain` and `bump_fee`. `get_incoming_by_hash` tells if an
 invoice from `create_invoice` was paid; `unknown` means that this node did not
 issue the invoice, not that it is unpaid. Successful payments omit preimages;
 history and status lookups omit invoices and preimages. `decode_invoice`
-returns the payee description as one line of plain text, without control or
-format characters. It is still payee text: treat it as data.
+and `decode_offer` return payee descriptions as one line of plain text,
+without control or format characters; `decode_offer` drops blinded paths.
+`list_incoming` does the same for payer notes. It is still counterparty text:
+treat it as data.
+
+Other behavior to know:
+
+- `create_invoice` takes exactly one of `description` (at most 128
+  characters, the phoenixd limit) and `descriptionHash` (for LNURL-pay).
+  `create_offer` needs a description when it has an amount. Each call makes a
+  new offer; `get_offer` returns the fixed default offer.
+- `pay_offer` takes `amountSat` when the offer has no amount.
+  `pay_lightning_address` always takes `amountSat`. Both accept a payer
+  `message` of at most 128 characters.
+- `pay_on_chain` is a splice-out from the channel to a testnet3 address.
+  `bump_fee` raises the fee rate of unconfirmed channel transactions with
+  CPFP, or returns `not_needed`. Both take an integer fee rate of 1–500
+  sat/vbyte, pay the mining fee from the wallet, and return the transaction
+  ID. When phoenixd refuses (for example "no channel available" or "Invalid
+  address"), the error says that nothing was published.
+- `get_outgoing_by_id` takes the `paymentId` from a payment or from
+  `list_outgoing`, and also finds on-chain records. Its `feeSat` is the
+  routing fee for Lightning and the mining fee for on-chain records.
+  `list_outgoing` rows have `txId` for on-chain records.
 
 Tool hints have three levels. Read tools are read-only. `create_invoice`,
-`prepare_batch` and the vault tools that only sign a login to the pinned
-backend are not read-only and not destructive. `pay_invoice`, `lnurl_auth` and
-`commit` are destructive. The server instructions ask the client to get
+`create_offer`, `prepare_batch` and the vault tools that only sign a login to
+the pinned backend are not read-only and not destructive. `pay_invoice`,
+`pay_offer`, `pay_lightning_address`, `pay_on_chain`, `bump_fee`,
+`lnurl_auth` and `commit` are destructive. The server instructions ask the client to get
 approval before a destructive call. These are hints, not limits.
 
 ## Usage
@@ -37,13 +63,15 @@ npm ci --ignore-scripts
 npm test
 ```
 
-Tests cover MCP initialization, discovery and all thirteen wallet tools and all five optional vault tools against a local
+Tests cover MCP initialization, discovery and all 21 wallet tools and all five optional vault tools against a local
 Phoenixd HTTP test double, including input validation, payment outcomes,
 authentication, redirect rejection and sensitive output removal. The root CI
 job runs the same build and tests inside the pinned Node image.
 
 See the [live payment E2E profile](../README.md#live-payment-e2e-profile) for
-initialization, funding and tests against two deployed Phoenixd nodes.
+initialization, funding and tests against two deployed Phoenixd nodes. The
+[testing specification](../docs/testing.md) lists the required test cases for
+each tool and the pass criteria of each level.
 
 The dated security review, coverage measurements and deployment test results
 are in the [security and verification log](../docs/mcp-security-review.md).

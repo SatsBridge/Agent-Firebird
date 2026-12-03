@@ -134,3 +134,147 @@ test("empty and plain-text success bodies are read as null and text", async () =
   globalThis.fetch = async () => new Response("must have one channel", { status: 200 });
   assert.equal(await client().getLnAddress(), undefined);
 });
+
+import { InputError, OnChainRefusedError } from "../dist/phoenixd/client.js";
+const txId = "12".repeat(32);
+const uuid = "84507a9e-4402-475a-8e3f-d92e1822c715";
+
+test("invoice and offer inputs that phoenixd refuses fail before fetch", async () => {
+  globalThis.fetch = () => assert.fail("must reject before fetch");
+  for (const params of [{}, { description: "a", descriptionHash: hash }, { description: "x".repeat(129) }, { descriptionHash: "xyz" }]) {
+    await assert.rejects(client().createInvoice(params), InputError);
+  }
+  await assert.rejects(client().createOffer({ amountSat: 1 }), InputError);
+  await assert.rejects(client().createOffer({ description: "x".repeat(129) }), InputError);
+  await assert.rejects(client().getOutgoingById("../getbalance"));
+});
+
+test("createOffer sends only given fields and accepts only an offer", async () => {
+  globalThis.fetch = async (_url, init) => {
+    assert.equal(init.body.toString(), "description=d&amountSat=21");
+    return new Response("lno1qgsyxjtl6luzd9t3");
+  };
+  assert.equal(await client().createOffer({ description: "d", amountSat: 21 }), "lno1qgsyxjtl6luzd9t3");
+  globalThis.fetch = async (_url, init) => {
+    assert.equal(init.body.toString(), "");
+    return new Response("<html>proxy error</html>");
+  };
+  await assert.rejects(client().createOffer({}), /unexpected response/);
+});
+
+test("decodeOffer keeps payer fields and drops blinded paths", async () => {
+  stub({ chain: "testnet3", amount: 21000, description: "d", issuer: "i", path: [{ secret: 1 }] });
+  assert.deepEqual(await client().decodeOffer("lno1x"), { chain: "testnet3", amount: 21000, description: "d", issuer: "i" });
+});
+
+for (const [method, args, path, body] of [
+  ["payOffer", ["lno1x", 10, "note"], "/payoffer", "offer=lno1x&amountSat=10&message=note"],
+  ["payOffer", ["lno1x"], "/payoffer", "offer=lno1x"],
+  ["payLightningAddress", ["u@example.com", 10, "hi"], "/paylnaddress", "address=u%40example.com&amountSat=10&message=hi"],
+  ["payLightningAddress", ["u@example.com", 10], "/paylnaddress", "address=u%40example.com&amountSat=10"],
+]) {
+  test(`${method} ${body} has the payinvoice outcomes`, async () => {
+    globalThis.fetch = async (url, init) => {
+      assert.equal(new URL(url).pathname, path);
+      assert.equal(init.body.toString(), body);
+      return new Response(JSON.stringify(sent));
+    };
+    assert.deepEqual(await client()[method](...args), sent);
+    stub({ paymentHash: null, offerId: hash, reason: "offer not paid" });
+    await assert.rejects(client()[method](...args), PaymentFailedError);
+    stub({}, 200);
+    const unknown = await client()[method](...args).catch(error => error);
+    assert.ok(unknown instanceof PaymentUnknownError);
+    assert.match(unknown.reconcile, /list_outgoing/);
+  });
+}
+
+test("on-chain sends read plain text: a transaction ID, a refusal or an unknown outcome", async () => {
+  globalThis.fetch = async (url, init) => {
+    assert.equal(new URL(url).pathname, "/sendtoaddress");
+    assert.equal(init.body.toString(), "address=tb1qx&amountSat=1000&feerateSatByte=2");
+    return new Response(`${txId}\n`);
+  };
+  assert.deepEqual(await client().sendToAddress("tb1qx", 1000, 2), { status: "published", txId });
+  // A digits-only transaction ID must not become a JSON number.
+  globalThis.fetch = async () => new Response("1".repeat(64));
+  assert.equal((await client().sendToAddress("tb1qx", 1, 1)).txId, "1".repeat(64));
+  globalThis.fetch = async () => new Response("no channel available");
+  await assert.rejects(client().sendToAddress("tb1qx", 1, 1), error => error instanceof OnChainRefusedError && error.reason === "no channel available");
+  globalThis.fetch = async () => new Response("");
+  await assert.rejects(client().sendToAddress("tb1qx", 1, 1), error => error.reason === "no reason given");
+  globalThis.fetch = async () => { throw new TypeError("fetch failed"); };
+  const unknown = await client().sendToAddress("tb1qx", 1, 1).catch(error => error);
+  assert.ok(unknown instanceof PaymentUnknownError);
+  assert.match(unknown.reconcile, /splice_out/);
+});
+
+test("bumpFee reports a child transaction, nothing to bump, or a refusal", async () => {
+  globalThis.fetch = async (_url, init) => {
+    assert.equal(init.body.toString(), "feerateSatByte=5");
+    return new Response(txId);
+  };
+  assert.deepEqual(await client().bumpFee(5), { status: "published", txId });
+  globalThis.fetch = async () => new Response("either the tx is already confirmed or has a higher feerate");
+  assert.equal((await client().bumpFee(5)).status, "not_needed");
+  globalThis.fetch = async () => new Response("no channel available");
+  await assert.rejects(client().bumpFee(5), OnChainRefusedError);
+});
+
+for (const status of [204, 404]) {
+  test(`unknown payment ID HTTP ${status} becomes none`, async () => {
+    stub(null, status);
+    assert.deepEqual(await client().getOutgoingById(uuid), { status: "none" });
+  });
+}
+
+for (const [fields, expected] of [
+  [{ subType: "lightning", paymentHash: hash, isPaid: true, sent: 14, fees: 4040, completedAt: 2 },
+    { status: "succeeded", subType: "lightning", paymentHash: hash, txId: undefined, sentSat: 14, feeSat: 4, completedAt: 2 }],
+  [{ subType: "splice_out", txId, isPaid: true, sent: 1300, fees: 300000, completedAt: null },
+    { status: "succeeded", subType: "splice_out", paymentHash: undefined, txId, sentSat: 1300, feeSat: 300, completedAt: undefined }],
+  [{ isPaid: false, sent: 0, fees: 0 }, { status: "pending", subType: undefined, paymentHash: undefined, txId: undefined, sentSat: 0, feeSat: 0, completedAt: undefined }],
+  [{ isPaid: false, sent: 0, fees: 0, completedAt: 3 }, { status: "failed", subType: undefined, paymentHash: undefined, txId: undefined, sentSat: 0, feeSat: 0, completedAt: 3 }],
+]) {
+  test(`outgoing by ID ${JSON.stringify(fields).slice(0, 60)}`, async () => {
+    stub({ type: "outgoing_payment", paymentId: uuid, preimage: "secret", invoice: "secret", ...fields });
+    const result = await client().getOutgoingById(uuid);
+    assert.deepEqual(result, expected);
+    assert.ok(!JSON.stringify(result).includes("secret"));
+  });
+}
+
+test("outgoing by ID propagates other errors", async () => {
+  stub("failure", 500);
+  await assert.rejects(client().getOutgoingById(uuid));
+});
+
+test("incoming history sends its filters, converts fees and removes secrets", async () => {
+  globalThis.fetch = async (url) => {
+    assert.equal(url.search, "?all=true&from=1&to=20&limit=5&offset=2&externalId=a%26b");
+    return new Response(JSON.stringify([{
+      type: "incoming_payment", subType: "lightning", paymentHash: hash, preimage: "secret", invoice: "secret",
+      payerKey: "02secret", externalId: "a&b", description: "d", isPaid: true, isExpired: false,
+      requestedSat: 10, receivedSat: 10, fees: 1999, expiresAt: 9, completedAt: 5, createdAt: 4,
+    }]));
+  };
+  const [row] = await client().listIncoming({ from: 1, to: 20, limit: 5, offset: 2, includeUnpaid: true, externalId: "a&b" });
+  assert.deepEqual(row, { completedAt: 5, createdAt: 4, description: "d", expiresAt: 9, externalId: "a&b", feeSat: 1,
+    isExpired: false, isPaid: true, payerNote: undefined, paymentHash: hash, receivedSat: 10, requestedSat: 10, subType: "lightning" });
+  globalThis.fetch = async (url) => {
+    assert.equal(url.search, "?all=false");
+    return new Response(JSON.stringify([{ type: "incoming_payment", paymentHash: hash, isPaid: false, receivedSat: 0, fees: 0, createdAt: 1 }]));
+  };
+  const [bare] = await client().listIncoming();
+  assert.equal(bare.isExpired, false);
+  assert.equal(bare.subType, undefined);
+  stub(null, 204);
+  assert.deepEqual(await client().listIncoming(), []);
+});
+
+test("outgoing history carries on-chain transaction IDs", async () => {
+  stub([{ type: "outgoing_payment", subType: "splice_out", paymentId: uuid, txId, isPaid: true, sent: 1300, fees: 300000 }]);
+  const [row] = await client().listOutgoing();
+  assert.equal(row.txId, txId);
+  assert.equal(row.routingFeeSat, 300);
+});

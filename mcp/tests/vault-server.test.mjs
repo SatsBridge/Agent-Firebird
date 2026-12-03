@@ -25,7 +25,7 @@ test("MCP discovers, validates and calls all five optional vault tools, and clos
   await rpc("initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test", version: "1" } });
   await client.send({ jsonrpc: "2.0", method: "notifications/initialized" });
   const tools = (await rpc("tools/list", {})).result.tools;
-  assert.equal(tools.length, 18);
+  assert.equal(tools.length, 26);
   for (const { name, annotations } of tools.filter(tool => ["vault_status", "get_vault_balance", "prepare_batch", "commit", "get_receipts"].includes(tool.name))) {
     assert.equal(annotations.readOnlyHint, false, name);
     assert.equal(annotations.destructiveHint, name === "commit", name);

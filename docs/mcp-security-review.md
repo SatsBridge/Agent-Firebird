@@ -138,3 +138,69 @@ the commit that the [LNURL audit](lnurl-audit.md) used (`483fd98`).
 
 Not tested live: the vault payment flow. No lnurl2evm testnet3 deployment
 was available. The vault tests use the local backend fixture.
+
+## Feature comparison with phoenixd-mcp-server, 2026-12-03
+
+Comparison: `../phoenixd-mcp-server` (Sharmaz, MIT) at commit `c83dc7c`,
+17 tools. Firebird uses it as a feature reference only; no code was copied.
+Request parameters and response shapes come from the phoenixd 0.9.3 source
+(`Api.kt`, `JsonSerializers.kt`) and from live probes of the testnet3 node.
+
+### Adopted
+
+| Tool | Hint | Notes |
+|---|---|---|
+| `list_incoming` | read | `all` as `includeUnpaid`, `externalId` filter. No preimage, invoice or payer key. Description and payer note as plain text. |
+| `decode_offer` | read | Chain, amount (msat), description, issuer. Blinded paths dropped. |
+| `create_offer` | write | phoenixd needs a description when an amount is set; checked before the request. |
+| `pay_offer` | spend | Same outcomes as `pay_invoice`. The hash is not known before payment, so an unknown outcome points to `list_outgoing`. |
+| `pay_lightning_address` | spend | `amountSat` required. phoenixd resolves the domain (BIP-353 or LNURL-pay); resolution errors are HTTP 500 and are reported as unknown. |
+| `pay_on_chain` | spend | `sendtoaddress` (splice-out). Integer fee rate 1–500 sat/vbyte. Plain-text answer: a transaction ID, or a refusal that published nothing. |
+| `bump_fee` | spend | `bumpfee` (CPFP), same fee-rate bounds. `not_needed` when already confirmed or at a higher rate. |
+| `get_outgoing_by_id` | read | `payments/outgoing/{uuid}`; Lightning and on-chain records, with `txId`. |
+| `create_invoice` `descriptionHash` | write | Exactly one of description and hash. The description limit is now 128 characters (phoenixd's limit; it was 512). |
+
+`list_outgoing` rows now carry `txId` for on-chain records.
+
+### Not adopted
+
+| Item | Reason |
+|---|---|
+| `sendAll` | One call empties the wallet. Unknown fields are refused. |
+| `webhookUrl` | phoenixd would call any caller-given URL from the wallet container on each payment. |
+| `close-channel` | Ends the channel and moves all funds on-chain. An operator task. |
+
+### Differences in the reference that Firebird does not have
+
+The reference returns raw phoenixd JSON (preimages, invoices) and raw upstream
+error bodies. It does not validate hashes or IDs before it puts them into the
+URL path, reports a phoenixd payment failure (HTTP 200 with `reason`) as a
+normal result, has no request timeouts or unknown-outcome handling, and has no
+tests. Firebird keeps its own client rules for all new tools.
+
+### Verification
+
+- Unit and MCP tests: **176 pass** (was 131) in the pinned Node image with
+  `--network none`. **99.36% lines, 94.55% branches**. Phoenixd client and
+  server 100% lines; server 100% branches.
+- Compose smoke (separate project, new volumes): 21 tools, 26 with the vault.
+  On the new wallet `list_incoming` is empty, `get_outgoing_by_id` is `none`,
+  `create_offer`/`decode_offer` and a `descriptionHash` invoice work.
+  `pay_on_chain` and `bump_fee` without a channel, and `pay_on_chain` to a
+  mainnet address, return "Nothing was published" with phoenixd's reason.
+  Removed with `down -v`.
+- **Live E2E: pass** (second run). Invoice both ways, BOLT12 offer both ways,
+  Lightning address `₿peachturtle55@testnet.phoenixwallet.me`, and a
+  `descriptionHash` invoice found by external ID. Opt-in on-chain phase:
+  `pay_on_chain` of 2 000 sat at 2 sat/vB, transaction
+  `2a8f7287…aedf3` (mining fee 307 sat), and `bump_fee` at 5 sat/vB, CPFP
+  child `d76d7873…2898` (1 014 sat). A public testnet3 explorer shows both
+  transactions with these outputs and fees.
+- **First live run: one unknown outcome.** `pay_lightning_address` returned
+  "outcome unknown". `list_outgoing` showed no new payment, so no funds left.
+  Five later manual calls to the same address with the same client code and
+  with curl all paid (testnet, 1–10 sat each). The first resolution from the
+  container probably failed. The client cannot tell a resolution error from an
+  error after payment, so "unknown" is correct.
+- The [testing specification](testing.md) records the steps, pass criteria,
+  costs and recovery procedure.
