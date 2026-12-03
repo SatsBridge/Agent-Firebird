@@ -1,0 +1,105 @@
+# Agent-Firebird: testnet stack.
+#
+# phoenixd  - Lightning wallet on Bitcoin testnet3. Signs LNURL-auth, pays,
+#             receives. Holds the seed.
+# helios    - Ethereum light client on Sepolia. Verifies execution data
+#             against the beacon chain. Holds no keys.
+#
+# The two services are on separate networks, so neither can reach the other.
+# A future agent service joins both. Both APIs are published on loopback only.
+name: agent-firebird
+
+services:
+  phoenixd:
+    # acinq/phoenixd:0.9.3 (multi-arch index)
+    image: acinq/phoenixd@sha256:f5cbe046104b430052438668b2383416fe1df3c1d808fea1eb76dc139144a32b
+    restart: unless-stopped
+    # The image entrypoint already adds --agree-to-terms-of-service and
+    # --http-bind-ip 0.0.0.0. The passwords are read from secret files, so
+    # they never show in argv, `docker inspect` or phoenix.conf.
+    command:
+      - --chain=testnet
+      - --http-password-file=/run/secrets/phoenixd_password
+      - --http-password-limited-access-file=/run/secrets/phoenixd_password_limited
+    secrets:
+      - phoenixd_password
+      - phoenixd_password_limited
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - lightning
+    ports:
+      - "127.0.0.1:${PHOENIXD_LISTEN_PORT:-9740}:9740"
+    volumes:
+      # Holds seed.dat - the wallet. Back it up. Testnet only: the volume name
+      # carries the chain so that a mainnet volume is never mixed with it.
+      - phoenixd_testnet_data:/phoenix/.phoenix
+    # No curl or wget in the image, so the check is a bare bash TCP probe.
+    healthcheck:
+      test: ["CMD", "bash", "-c", "echo > /dev/tcp/127.0.0.1/9740"]
+      interval: 5s
+      timeout: 2s
+      retries: 30
+      start_period: 10s
+
+  helios:
+    build:
+      context: ./helios
+    image: agent-firebird-helios:0.12.1
+    restart: unless-stopped
+    # The execution RPC URL can carry an API key, so it is a secret. The
+    # entrypoint reads it and passes the rest of the settings to Helios.
+    secrets:
+      - helios_execution_rpc
+    environment:
+      HELIOS_NETWORK: sepolia
+      HELIOS_CONSENSUS_RPC: ${HELIOS_CONSENSUS_RPC:-}
+      HELIOS_CHECKPOINT: ${HELIOS_CHECKPOINT:-}
+      HELIOS_FALLBACK: ${HELIOS_FALLBACK:-}
+      HELIOS_STRICT_CHECKPOINT_AGE: ${HELIOS_STRICT_CHECKPOINT_AGE:-true}
+      RUST_LOG: ${HELIOS_LOG:-info}
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - evm
+    ports:
+      - "127.0.0.1:${HELIOS_LISTEN_PORT:-8545}:8545"
+    volumes:
+      # The last finalized checkpoint (32 bytes). Lets a restart sync without
+      # the fallback.
+      - helios_sepolia_data:/data
+    healthcheck:
+      test: ["CMD", "bash", "-c", "echo > /dev/tcp/127.0.0.1/8545"]
+      interval: 5s
+      timeout: 2s
+      retries: 60
+      start_period: 10s
+
+volumes:
+  phoenixd_testnet_data:
+  helios_sepolia_data:
+
+# File secrets, made by scripts/init-secrets.sh. Environment-sourced secrets
+# cannot be used: compose copies them into the container, and both services
+# have a read-only root filesystem. File secrets are bind mounts.
+secrets:
+  phoenixd_password:
+    file: ./secrets/phoenixd_password
+  phoenixd_password_limited:
+    file: ./secrets/phoenixd_password_limited
+  helios_execution_rpc:
+    file: ./secrets/helios_execution_rpc
+
+networks:
+  lightning:
+  evm:

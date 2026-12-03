@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Makes the secret files that docker-compose.yml mounts. Existing files are
+# kept, so this is safe to run again; delete a file to make it new.
+#
+#   phoenixd_password          full-access phoenixd API password (random)
+#   phoenixd_password_limited  limited-access phoenixd API password (random)
+#   helios_execution_rpc       Sepolia execution RPC URL; must support
+#                              eth_getProof. Set HELIOS_EXECUTION_RPC to use
+#                              a provider URL instead of the public default.
+#
+# The directory is 0700, so only you can open it on the host. The files are
+# 0644, because phoenixd (uid 1000) and Helios (uid 10001) read them as
+# different users inside their containers.
+set -euo pipefail
+
+# Tested 2026-12-03: serves eth_getProof inside the window Helios needs. The
+# publicnode endpoint gave inconsistent heads and a short proof window.
+readonly DEFAULT_EXECUTION_RPC=https://sepolia.gateway.tenderly.co
+
+root_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
+secrets_dir="${root_dir}/secrets"
+
+random_hex() {
+  od -An -tx1 -N32 /dev/urandom | tr -d ' \n'
+}
+
+write_secret() {
+  local name=$1 value=$2
+  local path="${secrets_dir}/${name}"
+
+  if [[ -s ${path} ]]; then
+    printf 'kept    %s\n' "${name}"
+    return
+  fi
+
+  (umask 022 && printf '%s\n' "${value}" >"${path}")
+  printf 'created %s\n' "${name}"
+}
+
+mkdir -p -- "${secrets_dir}"
+chmod 0700 -- "${secrets_dir}"
+
+write_secret phoenixd_password "$(random_hex)"
+write_secret phoenixd_password_limited "$(random_hex)"
+write_secret helios_execution_rpc "${HELIOS_EXECUTION_RPC:-${DEFAULT_EXECUTION_RPC}}"

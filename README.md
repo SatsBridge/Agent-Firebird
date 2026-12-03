@@ -1,0 +1,80 @@
+# Agent-Firebird
+
+A local testnet stack for an agent that pays over Lightning and verifies
+Ethereum state without trust in an RPC provider.
+
+| Service | What it does | Network | Keys |
+|---|---|---|---|
+| `phoenixd` | Lightning wallet (ACINQ phoenixd 0.9.3). Signs LNURL-auth, pays and receives. | Bitcoin testnet3 | Seed in its volume |
+| `helios` | Ethereum light client (a16z Helios 0.12.1). Verifies execution data against the beacon chain and serves it as JSON-RPC. | Sepolia | None |
+
+The two services are on separate Docker networks, so neither can reach the
+other. Both APIs are published on `127.0.0.1` only.
+
+## Requirements
+
+- Docker with Compose v2.
+- Network access to the endpoints in `.env.example` and in
+  `scripts/init-secrets.sh`.
+
+## Start
+
+```bash
+cp .env.example .env
+scripts/init-secrets.sh            # makes ./secrets/ (never committed)
+docker compose up -d
+docker compose ps                  # both services become "healthy"
+```
+
+To use your own Sepolia execution RPC (it must support `eth_getProof`), set it
+before the first run:
+
+```bash
+HELIOS_EXECUTION_RPC=https://your-provider/key scripts/init-secrets.sh
+```
+
+## Check
+
+```bash
+# phoenixd: node info. The full-access password is in ./secrets/.
+curl -s -u ":$(cat secrets/phoenixd_password)" http://127.0.0.1:9740/getinfo  # gitleaks:allow
+
+# helios: a verified contract read. Safe 1.4.1 singleton VERSION() -> "1.4.1".
+curl -s -H 'content-type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"eth_call","params":[{"to":"0x41675C099F32341bf84BFc5382aF534df5C7461a","data":"0xffa1ad74"},"finalized"]}' \
+  http://127.0.0.1:8545
+```
+
+## Security notes
+
+- **Secrets** are files in `./secrets/` (directory `0700`), mounted as compose
+  secrets. They never show in process arguments, `docker inspect` or
+  `phoenix.conf`. The files are `0644` because the two containers read them
+  as different users.
+- **Containers** have a read-only root filesystem, no Linux capabilities and
+  `no-new-privileges`. Images are pinned by digest, and the Helios binary is
+  checked against its release SHA-256.
+- **Helios trust root** is the checkpoint. On testnet the stack takes it from
+  `HELIOS_FALLBACK` (a checkpoint sync API). For any other use, set
+  `HELIOS_CHECKPOINT` to a finalized block root that you checked yourself.
+  `--load-external-fallback` is never used.
+- **Back up the phoenixd volume** (`agent-firebird_phoenixd_testnet_data`). It
+  holds `seed.dat`. One seed must never run in two phoenixd instances at the
+  same time: this force-closes channels.
+
+## Known limits (tested 2026-12-03)
+
+- Sepolia runs the Gloas fork. The latest head that Helios can verify is about
+  50 s old. Use the `finalized` block tag for checks that must not fail.
+- Some public endpoints do not work with Helios. The defaults are the ones
+  that passed the test: Tenderly for execution, Nimbus for consensus.
+  `ethereum-sepolia-rpc.publicnode.com` gave inconsistent heads and refused
+  proofs older than its window. `lodestar-sepolia.chainsafe.io` left the
+  Helios head stuck.
+
+## Continuous integration
+
+`.github/workflows/lint.yml` runs one job of about one minute: gitleaks,
+yamllint, actionlint, ShellCheck, hadolint and `docker compose config`. It
+uses only pinned release binaries and `actions/checkout`. It needs no paid
+service and no token.
