@@ -1,0 +1,12 @@
+/.direnv
+/.env
+# Secret files made by scripts/init-secrets.sh. Never committed.
+/secrets
+/data
+*.log
+/.remember
+# Local-only working documents. Never committed.
+/PLAN.md
+/PROMPT.md
+# Claude Code personal settings.
+/.claude/settings.local.json
