@@ -7,6 +7,7 @@ Ethereum state without trust in an RPC provider.
 |---|---|---|---|
 | `phoenixd` | Lightning wallet: phoenixd 0.9.3 built from the [SatsBridge fork](https://github.com/SatsBridge/phoenixd) (see [Phoenixd fork](#phoenixd-fork)). Signs LNURL-auth, pays and receives. | Bitcoin testnet3 | Seed in its volume |
 | `helios` | Ethereum light client (a16z Helios 0.12.1). Verifies execution data against the beacon chain and serves it as JSON-RPC. | Sepolia | None |
+| `helios-rpc` | Temporary filter between Helios and the execution RPC (see [Known limits](#known-limits-tested-2026-12-03)). Holds the RPC URL. | Sepolia | RPC URL |
 | `mcp` | Phoenixd tools and optional LNURL vault tools over MCP stdio. | Lightning and EVM Docker networks | Phoenixd API password |
 
 The wallet and light client are on separate Docker networks, so neither can reach the
@@ -262,6 +263,27 @@ for LNURL features and small Firebird changes. At this time it is upstream
   `ethereum-sepolia-rpc.publicnode.com` gave inconsistent heads and refused
   proofs older than its window. `lodestar-sepolia.chainsafe.io` left the
   Helios head stuck.
+- Tenderly adds `blobGasUsed: "0x0"` to receipts of non-blob transactions.
+  Helios 0.12.1 then fails `eth_getTransactionReceipt`, `eth_getBlockReceipts`
+  and `eth_getLogs` with `invalid receipt metadata`. The `helios-rpc` service
+  removes that value only; Helios still verifies the receipts. Remove it when
+  Helios accepts the value or the provider stops sending it.
+- Tenderly without a key limits parallel requests (HTTP 429; Helios retries, so
+  a burst of calls gets slower) and has a daily traffic quota. You can switch
+  to `https://rpc.sepolia.ethpandaops.io`, which does not send the extra
+  `blobGasUsed`. Write the URL to the secret and recreate the filter:
+
+  ```bash
+  printf '%s\n' https://rpc.sepolia.ethpandaops.io > secrets/helios_execution_rpc
+  docker compose up -d --force-recreate helios-rpc
+  ```
+
+  This replaces the current URL: keep a copy if it has your API key. The
+  default `HELIOS_FALLBACK` is from the same operator, so set
+  `HELIOS_CHECKPOINT` too. ethpandaops was tested for a few minutes only, with
+  two `eth_call` timeouts in one run.
+- Helios serves receipts and blocks of the last 8191 blocks (about 27 hours)
+  only.
 
 ## Testing
 

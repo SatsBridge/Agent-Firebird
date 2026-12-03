@@ -84,15 +84,49 @@ services:
       retries: 30
       start_period: 10s
 
+  # Temporary, see README Known limits.
+  helios-rpc:
+    build:
+      context: ./mcp
+    image: agent-firebird-mcp:0.1.0
+    command: ["node", "dist/rpc-filter.js"]
+    init: true
+    restart: unless-stopped
+    secrets:
+      - helios_execution_rpc
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - upstream
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - >-
+          require('node:net').connect(8546, '127.0.0.1')
+          .on('connect', () => process.exit(0))
+          .on('error', () => process.exit(1))
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 5s
+
   helios:
     build:
       context: ./helios
     image: agent-firebird-helios:0.12.1
     restart: unless-stopped
-    # The execution RPC URL can carry an API key, so it is a secret. The
-    # entrypoint reads it and passes the rest of the settings to Helios.
+    # Mounted as the URL secret to route Helios through helios-rpc.
     secrets:
-      - helios_execution_rpc
+      - source: helios_filter_url
+        target: helios_execution_rpc
+    depends_on:
+      helios-rpc:
+        condition: service_healthy
     environment:
       HELIOS_NETWORK: sepolia
       HELIOS_CONSENSUS_RPC: ${HELIOS_CONSENSUS_RPC:-}
@@ -109,6 +143,7 @@ services:
       - no-new-privileges:true
     networks:
       - evm
+      - upstream
     ports:
       - "127.0.0.1:${HELIOS_LISTEN_PORT:-8545}:8545"
     volumes:
@@ -222,6 +257,9 @@ secrets:
     file: ./secrets/phoenixd_password_limited
   helios_execution_rpc:
     file: ./secrets/helios_execution_rpc
+  # Not a secret.
+  helios_filter_url:
+    file: ./helios/rpc-filter-url
   phoenixd_peer_password:
     file: ./secrets/phoenixd_peer_password
   phoenixd_peer_password_limited:
@@ -230,4 +268,5 @@ secrets:
 networks:
   lightning:
   evm:
+  upstream:
   e2e:
