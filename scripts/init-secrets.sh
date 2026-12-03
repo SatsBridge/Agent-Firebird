@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Makes the secret files that docker-compose.yml mounts. Existing files are
 # kept, so this is safe to run again; delete a file to make it new.
-# Pass --e2e to also make independent credentials for the test peer.
+# Pass --e2e for the test peer, or --eth-wallet for the Sepolia test wallet.
 #
 #   phoenixd_password          full-access phoenixd API password (random)
 #   phoenixd_password_limited  limited-access phoenixd API password (random)
+#   eth_wallet_key            independent Sepolia private key (--eth-wallet)
 #   helios_execution_rpc       Sepolia execution RPC URL; must support
 #                              eth_getProof. Set HELIOS_EXECUTION_RPC to use
 #                              a provider URL instead of the public default.
@@ -14,8 +15,8 @@
 # different users inside their containers.
 set -euo pipefail
 
-if [[ $# -gt 1 || ($# -eq 1 && $1 != --e2e) ]]; then
-  printf 'Usage: %s [--e2e]\n' "$0" >&2
+if [[ $# -gt 1 || ($# -eq 1 && $1 != --e2e && $1 != --eth-wallet) ]]; then
+  printf 'Usage: %s [--e2e | --eth-wallet]\n' "$0" >&2
   exit 1
 fi
 
@@ -53,4 +54,8 @@ write_secret helios_execution_rpc "${HELIOS_EXECUTION_RPC:-${DEFAULT_EXECUTION_R
 if [[ ${1:-} == --e2e ]]; then
   write_secret phoenixd_peer_password "$(random_hex)"
   write_secret phoenixd_peer_password_limited "$(random_hex)"
+fi
+
+if [[ ${1:-} == --eth-wallet ]]; then
+  write_secret eth_wallet_key "$(random_hex)"
 fi

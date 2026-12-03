@@ -124,6 +124,63 @@ volume preserves the seed, channels and funding for the next test run.
 Default Compose startup leaves the E2E services disabled. CI checks the profile
 configuration and receipt assertions. Live payment tests require funded wallets.
 
+## Ethereum vault test profile
+
+The opt-in `vault-test` profile adds `eth-wallet`, a one-shot Sepolia CLI using
+Helios. It reuses the MCP image and viem dependency, opens no port, joins only
+the EVM network, and mounts its own private-key secret. Default startup leaves
+it disabled. It has no access to the Phoenixd password or seed.
+
+```bash
+scripts/init-secrets.sh --eth-wallet
+docker compose --profile vault-test run --rm --build eth-wallet status
+```
+
+Fund the printed address with Sepolia ETH. The key stays in
+`secrets/eth_wallet_key`; keep it to reuse this account. Never use a mainnet key.
+The CLI refuses RPCs that report a chain other than Sepolia. It supports four
+commands; amounts are integer wei, not ETH decimals:
+
+```bash
+# Address and finalized ETH balance of the test wallet.
+docker compose --profile vault-test run --rm eth-wallet status
+
+# Finalized vault code, ETH balance, owners and threshold.
+docker compose --profile vault-test run --rm eth-wallet vault SAFE_ADDRESS
+
+# Fund the vault with 0.001 ETH plus the sender's gas cost.
+docker compose --profile vault-test run --rm eth-wallet send SAFE_ADDRESS 1000000000000000
+
+# Verify successful inclusion and whether the receipt is finalized.
+docker compose --profile vault-test run --rm eth-wallet receipt TRANSACTION_HASH
+```
+
+To test the MCP vault flow, set `SATSBRIDGE_URL` and run
+`docker compose up -d --build mcp`. Keep one MCP session open for these steps:
+
+1. Call `vault_status` and inspect that address with the CLI `vault` command.
+   If undeployed, prepare a zero-value, empty-data CALL to the zero address,
+   then call `commit` with its identifier. This spends testnet Lightning fees.
+2. Fund the returned Safe with CLI `send`, then check its receipt. Wait until
+   `finalized` is true before comparing the CLI balance with `get_vault_balance`.
+   A deployed vault should report two owners and threshold `2`.
+3. Prepare a CALL back to the CLI wallet's address with `value` set to
+   `1000000000000000` and `data` to `0x`. Inspect the plan, commit it, and verify
+   the returned transaction hash with CLI `receipt`. After finality, CLI
+   `status` should show the returned ETH and the vault should show the debit.
+
+Send one transaction at a time and wait for finality before the next send;
+Helios's verified nonce can lag the pending pool. The CLI prints the signed
+transaction hash before broadcasting. If the response is lost, check that hash
+before sending again. It does not automatically retry broadcasts. A receipt
+lookup can fail while Helios catches up; retry the read. The wallet requires
+external Sepolia funding and the vault requires funded Phoenixd testnet3
+channels plus a reachable lnurl2evm deployment.
+
+The [audit log](docs/lnurl-audit.md#ethereum-client-verification) records local
+unit coverage and live read-only checks. Tests sign transactions against a
+local RPC fixture; they do not spend testnet funds in CI.
+
 ## Security notes
 
 - **Secrets** are files in `./secrets/` (directory `0700`), mounted as compose

@@ -115,6 +115,29 @@ services:
       retries: 60
       start_period: 10s
 
+  eth-wallet:
+    profiles: [vault-test]
+    build:
+      context: ./mcp
+    image: agent-firebird-mcp:0.1.0
+    entrypoint: ["node", "dist/eth-wallet.js"]
+    command: ["status"]
+    init: true
+    depends_on:
+      helios:
+        condition: service_healthy
+    environment:
+      EVM_RPC_URL: http://helios:8545
+    secrets:
+      - eth_wallet_key
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - evm
+
   phoenixd-peer:
     profiles: [e2e]
     # acinq/phoenixd:0.9.3 (multi-arch index)
@@ -183,6 +206,8 @@ volumes:
 # cannot be used: compose copies them into the container, and both services
 # have a read-only root filesystem. File secrets are bind mounts.
 secrets:
+  eth_wallet_key:
+    file: ./secrets/eth_wallet_key
   phoenixd_password:
     file: ./secrets/phoenixd_password
   phoenixd_password_limited:

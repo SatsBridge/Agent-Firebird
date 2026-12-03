@@ -86,3 +86,8 @@ between prepare and commit. After a restart or lost connection, inspect the
 audit, `get_outgoing_by_hash` and `get_receipts` before preparing a replacement;
 the old operation may already have executed. Raw EVM CALLs can spend the vault's
 assets; there are no asset allowlists, daily budgets or swap price policies.
+
+The [Ethereum vault test profile](../README.md#ethereum-vault-test-profile)
+provides a separate Sepolia account for funding the vault and checking native
+transfers and Safe owners through Helios. It runs `dist/eth-wallet.js` from the
+same image and needs no additional package or local chain.

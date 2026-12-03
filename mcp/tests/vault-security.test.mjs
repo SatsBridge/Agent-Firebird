@@ -26,7 +26,7 @@ test("callback validation binds scheme and origin and rejects automatic operatio
   assert.throws(() => authUrl(encodeLnurl(`${base}/login?tag=login&k1=${"ab".repeat(32)}&action=auth&_ext_sb_calls=[]`), { base, k1: "ab".repeat(32), action: "auth" }));
   for (const url of ["ftp://vault.example", "http://vault.example", "https://user:pass@vault.example", "https://vault.example/#fragment"]) assert.throws(() => serviceUrl(url));
   for (const url of ["http://127.0.0.1", "http://[::1]", "http://helios", base]) assert.ok(serviceUrl(url));
-  assert.throws(() => ownUrl("http://localhost:443/callback", "https://localhost:443"));
+  assert.throws(() => ownUrl("http://localhost:8443/callback", "https://localhost:8443"));
   assert.throws(() => authUrl("not-lnurl"));
 });
 test("CREATE2 matches the recorded Safe address and owner key", () => assert.equal(deriveSafe(safe), safeAddress));

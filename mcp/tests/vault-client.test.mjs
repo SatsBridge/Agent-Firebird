@@ -235,3 +235,16 @@ test("SSE rejects an unauthorized connection, reconnects without its expired bea
   assert.equal(streams[0].authorization, "Bearer expired-token");
   assert.equal(streams[1].authorization, undefined);
 });
+
+test("an expired bearer on a vault HTTP request invalidates login for the next explicit call", async t => {
+  const { client, state } = await setup(t);
+  state.responseStatus = 401;
+  await assert.rejects(client.prepare(calls));
+  assert.equal(client.session.current, undefined);
+  assert.equal(client.session.token, undefined);
+  state.responseStatus = 200;
+  const result = await client.prepare(calls);
+  assert.ok(result.accAbstOpK1);
+  assert.equal(state.signs, 2);
+  assert.equal(state.payments, 0);
+});

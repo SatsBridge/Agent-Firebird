@@ -103,6 +103,7 @@ export class VaultClient {
     ownUrl(url, this.options.base);
     const response = await fetch(url, { ...init, redirect: "error", signal: AbortSignal.timeout(this.options.timeoutMs ?? 15_000),
       headers: { ...init.headers, ...(this.session.token ? { authorization: `Bearer ${this.session.token}` } : {}) } });
+    if ([401, 422].includes(response.status)) this.session.close();
     if (!response.ok) { await response.body?.cancel(); throw new VaultError("Vault HTTP request failed."); }
     // Bound a hostile response even if Content-Length is absent or dishonest.
     let body = "";

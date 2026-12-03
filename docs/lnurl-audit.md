@@ -35,7 +35,7 @@ npm test -- --runInBand --coverage \
 1. **High: host comparison does not bind callback transport.**
    `lnurl.ts:assertLoginLnurl`, `session.ts:assertOwnHost`, and
    `tools/batch.ts:assertSigningLnurl` compare `URL.host`. A URL such as
-   `http://localhost:443` passes a pin for `https://localhost:443`.
+   `http://localhost:8443` passes a pin for `https://localhost:8443`.
    Reproduced by calling the reference login validator with that encoded URL.
    Firebird validates HTTP(S), forbids credentials/fragments, requires HTTPS
    outside loopback/Docker service names, and compares the complete origin.
@@ -72,6 +72,15 @@ npm test -- --runInBand --coverage \
    concurrent commits, payment uncertainty, and missing/malformed/reverted
    receipts. An unknown payment without a record remains unknown; a later
    explicit commit reconciles it without blindly paying again.
+
+7. **Dependency advisories in the reference lockfile.** `npm audit --omit=dev`
+   flags 10 production dependencies (6 high, 4 moderate). The complete audit
+   flags 36 including development dependencies (2 critical, 6 high, 28 moderate).
+   This includes SDK HTTP transport/body-validation advisories, Zod constrained
+   collection exhaustion and `ws` automatic-pong memory exhaustion. Advisory
+   counts are not proof that every issue is exploitable in this deployment.
+   Firebird's resolved SDK 2.4.0, Zod 4.6.7 and overridden `ws` 8.23.1 produce
+   zero reported production vulnerabilities. The sibling lockfile was not changed.
 
 The implementation is limited to the requested LNURL vault path. It does not
 port reference swap quoting, token pricing, spending policy or HTTP MCP hosting.
@@ -122,3 +131,46 @@ balance reads use Helios. No funded external vault payment was made during
 these local fixture tests; a live vault test needs a reachable deployment and
 funded testnet wallets. Lightning routing fees are outside the invoice cap,
 and a reverted EVM operation does not refund its Lightning fee.
+
+## Ethereum client verification
+
+The dedicated `vault-test` Compose profile adds only a one-shot CLI. It reuses
+viem, reads its signing key from `/run/secrets/eth_wallet_key`, and connects to
+Helios. `status` and `vault` read finalized balances/state; `send` fills standard
+RPC fields locally, signs a Sepolia EIP-1559 transaction, prints its hash before
+broadcasting and disables automatic retries. `receipt` rejects reverts and
+reports whether inclusion is finalized. Reads do not require opening the key.
+
+**114 tests pass** after adding the Ethereum client and an HTTP session-recovery
+regression check. The seven wallet tests cover
+account reads, deployed/undeployed Safe inspection, signature recovery and
+chain/recipient/value checks on serialized transactions, broadcast uncertainty,
+receipt finality/reverts, wrong-chain refusal, invalid input and invalid keys.
+Rejected HTTP 401/422 responses now invalidate the old bearer. The recovery
+regression checks this behavior while the SSE connection is still open.
+V8 reports **98.34% lines / 90.28% branches** across imported production modules.
+The CLI module has 89.90% line coverage and 95% branch coverage; its executable
+wrapper is also exercised by the live container checks below.
+
+Read-only checks on 2026-12-03:
+
+- `scripts/init-secrets.sh --eth-wallet` created a separate git-ignored key.
+- `docker compose --profile vault-test run --rm --build eth-wallet status`
+  returned Sepolia chain 11155111, a public account address and zero balance.
+- CLI `vault 0xD77Ae6d44C6f3808D8253cfCA836efBF12743689` read a deployed Safe
+  through Helios at finality: two owners, threshold 2, balance
+  3639999999999993 wei. The owners match the recorded public Safe fixture.
+
+- CLI `vault 0xaf150d373B583B72867bd81fA961659DE9d9a80c` also read the
+  deployed Safe from the independent live Sepolia operation fixture: two owners,
+  threshold 2 and 489999999999999999 wei.
+- The pinned-image CI command passes all 114 tests with `--network none`.
+  Default, E2E and `vault-test` Compose configurations pass. A structural check
+  confirms the wallet is absent by default, joins only `evm`, mounts only its
+  own secret, exposes no port, and retains the container security restrictions.
+
+The account is unfunded. Native send/broadcast and receipt handling were tested
+with a local JSON-RPC fixture; no live ETH or Lightning payment was made. Follow
+the root README's funding/round-trip steps to test a funded vault. Keep sends
+serial and wait for finality because Helios does not expose a trusted pending
+nonce pool. No Anvil, extra node, key-management service or wallet UI was added.
