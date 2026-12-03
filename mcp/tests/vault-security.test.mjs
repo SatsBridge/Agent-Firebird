@@ -76,3 +76,8 @@ for (const patch of [
   const response = prepareSchema.parse(prepared(base, calls, patch));
   assert.throws(() => validatePrepared(response, safe, safeAddress, calls, base));
 });
+for (const to of [safeAddress, safeAddress.toLowerCase()]) test(`operation rejects a call to the Safe itself as ${to}`, () => {
+  const batchCalls = [...calls, { to, value: "0", data: "0xe318b52b" }];
+  const response = prepareSchema.parse(prepared(base, batchCalls));
+  assert.throws(() => validatePrepared(response, safe, safeAddress, batchCalls, base), /self_call/);
+});

@@ -234,6 +234,18 @@ Verified: unit and MCP tests, including a refused `lnurl_auth` call that sends
 no Phoenixd request. Not run: Compose smoke and live E2E (the E2E does not call
 this tool).
 
+## Calls to the Safe itself, 2026-12-03
+
+`prepare_batch` accepted a call whose target was the Safe, so the server could
+sign a change of owners, threshold, modules, guard or fallback handler. The
+vault now refuses such a call (`self_call`): in `prepare` after the login, which
+gives the Safe address, and before the prepare request; and again in the
+operation validation that runs before `commit` signs.
+
+Verified: unit tests, including a refused batch that sends no prepare request.
+Not run: Compose smoke and live E2E. Reading the Safe state on chain stays open
+as M4.
+
 ## Hardening backlog
 
 Opened 2026-12-03. These items are not done. The [policy engine plan](policy-engine-plan.md)
@@ -272,7 +284,7 @@ than it should be. **Low** means defense in depth.
 |---|---|---|---|
 | M1 | High | The spend tools have no per-payment, session or daily limit, and no duplicate-payment check across sessions. | Stage 1 of the [policy engine plan](policy-engine-plan.md). |
 | M3 | Medium | The vault can move any EVM value to any address. Only the 2-of-2 co-signer and the client prompt stop it. | Stage 2 of the plan: target allowlist, per-asset limits in base units, no raw calldata by default. |
-| M4 | High | `prepare_batch` accepts a call to the Safe itself. An agent can make the server sign `enableModule`, `swapOwner`, `setGuard`, `setFallbackHandler` or `changeThreshold`. With our owner key swapped, the service and another key control the Safe. The MCP does not read the Safe state on chain, so it does not see such a change. | Step 1 of the Helios plan denies the call. Check 5.1 of the same plan reads the Safe state through Helios before each `commit`. |
+| M4 | Medium | The MCP does not read the Safe state on chain, so it does not see a change of owners, threshold, modules, guard or fallback handler that was made before the self-call refusal or without this server. | Check 5.1 of the Helios plan reads the Safe state through Helios before each `commit`. |
 
 ### Backups
 

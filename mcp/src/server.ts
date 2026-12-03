@@ -150,7 +150,7 @@ export function createServer(client: PhoenixdClient, vault?: VaultClient): McpSe
   if (vault) {
     tool("vault_status", "Log in through LNURL-auth and return the validated Sepolia Safe address. May request a login signature.", {}, "write", () => vault.status());
     tool("get_vault_balance", "Read the vault's native ETH balance at the finalized block. May log in first.", {}, "write", () => vault.balance());
-    tool("prepare_batch", "Prepare 1–20 EVM CALLs from the vault. Verify calldata, Safe and EntryPoint hashes, deployment and fee invoice. Signs only login; does not pay or sign the operation. Values are decimal wei strings.", {
+    tool("prepare_batch", "Prepare 1–20 EVM CALLs from the vault. A call to the Safe itself is refused. Verify calldata, Safe and EntryPoint hashes, deployment and fee invoice. Signs only login; does not pay or sign the operation. Values are decimal wei strings.", {
       calls: z.array(wireCall).min(1).max(20),
     }, "write", ({ calls }) => vault.prepare(calls));
     tool("commit", "Sign and pay a previously verified batch. Spends Lightning funds. An unknown payment or EVM result must be reconciled before preparing a replacement. Idempotent within this MCP process.", {

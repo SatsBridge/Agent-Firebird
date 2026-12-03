@@ -43,7 +43,7 @@ expect has one of these causes:
 
 | Cause | Example | Which check finds it |
 |---|---|---|
-| Our server signed a call to the Safe itself | `prepare_batch` with `to` = Safe and `enableModule`, `swapOwner`, `setGuard`, `setFallbackHandler` or `changeThreshold`. **This is possible today.** | 1. Step 1 of this plan also prevents it. |
+| Our server signed a call to the Safe itself | `prepare_batch` with `to` = Safe and `enableModule`, `swapOwner`, `setGuard`, `setFallbackHandler` or `changeThreshold`. Step 1 of this plan prevents it (done). | 1 |
 | A bug in our checks | A wrong calldata comparison | 1 |
 | The backend reports a wrong `deployed` value | Factory data on a deployed Safe: the operation reverts and the Lightning fee is lost | 2 |
 | The backend reports a wrong result | Success for an operation that failed or never happened | 3 |
@@ -142,7 +142,8 @@ have the block yet), `finalized`, and `mismatch` with the field name.
 ## 6. Step 1: no call to the Safe itself
 
 This is a small change in `vault/security.ts` call validation, and it comes first:
-a call whose `to` is the Safe address is denied (`self_call`). It closes the first
+a call whose `to` is the Safe address is denied (`self_call`), after the login and
+before the prepare request, and again before `commit` signs. It closes the first
 cause in section 3. Check 5.1 stays, because it also finds the other causes.
 Policy stage 2 keeps the same rule in PAG. Backlog item M4.
 
@@ -169,7 +170,7 @@ Unit (`npm test`, no network), with the local JSON-RPC fixture style of `tests/e
   values differ; block not in Helios yet (`pending`); not finalized.
 - 5.4: native over the balance; ERC-20 over the balance; non-canonical calldata is not counted.
 - Common: stale head; Helios down; a client version that is not Helios; one block for all reads.
-- Step 1: a call to the Safe itself is denied before any backend request.
+- Step 1: a call to the Safe itself is denied before the prepare request.
 - Coverage stays at or above the current level.
 
 Live (Sepolia through Helios, no funds):

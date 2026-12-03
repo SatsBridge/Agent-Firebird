@@ -104,6 +104,9 @@ export function callDataVariants(calls: readonly WireCall[]): Hex[] {
   }
   return variants;
 }
+export function refuseSelfCall(calls: readonly WireCall[], safe: string): void {
+  require(!calls.some(call => same(call.to, safe)), "A call to the Safe itself is refused (self_call).");
+}
 const operationSchema = z.object({
   sender: address, nonce: uint, callData: hex, signature: hex,
   factory: address.nullish(), factoryData: hex.nullish(),
@@ -145,6 +148,7 @@ export const prepareSchema = z.object({
 export type Prepared = z.infer<typeof prepareSchema>;
 export function validatePrepared(response: Prepared, safe: Safe, claimedSafe: string, calls: readonly WireCall[], base: string): void {
   const op = response.userOp;
+  refuseSelfCall(calls, claimedSafe);
   require(same(op.sender, claimedSafe), "Operation sender mismatch.");
   for (const field of Object.keys(GAS_CAPS) as (keyof typeof GAS_CAPS)[]) {
     require(op[field] <= GAS_CAPS[field], `Gas ceiling exceeded: ${field}.`);

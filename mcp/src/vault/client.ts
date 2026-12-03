@@ -9,7 +9,7 @@ import { sepolia } from "viem/chains";
 import { PhoenixdClient, PaymentFailedError } from "../phoenixd/client.js";
 import { ownUrl, serviceUrl, VaultError } from "./lnurl.js";
 import { VAULT_INSTANCES, VaultSession, type Snapshot, type VaultInstance } from "./session.js";
-import { address, hash, prepareSchema, same, uint, validatePrepared, wireCall, type Prepared, type WireCall } from "./security.js";
+import { address, hash, prepareSchema, refuseSelfCall, same, uint, validatePrepared, wireCall, type Prepared, type WireCall } from "./security.js";
 
 export type VaultOptions = {
   base: string;
@@ -137,6 +137,7 @@ export class VaultClient {
     for (const [key, batch] of this.batches) if (!batch.attempted && !batch.inFlight && batch.expiresAt < Date.now()) this.batches.delete(key);
     if (this.batches.size >= 128) throw new VaultError("Prepared batch capacity reached. Reconcile outstanding operations or restart after review.");
     const session = await this.session.login();
+    refuseSelfCall(checked, session.address);
     const response = prepareSchema.parse(await this.request(session.prepareUrl, {
       method: "POST", body: new URLSearchParams({ calls: JSON.stringify(checked) }),
       headers: { "content-type": "application/x-www-form-urlencoded" },

@@ -144,6 +144,13 @@ test("untrusted response, non-200, duplicate and modified operation are refused 
   await assert.rejects(client.prepare(calls), /already prepared/);
   assert.equal(state.signs, 1);
 });
+test("prepare refuses a call to the Safe itself before asking the backend for an operation", async t => {
+  const { client, state } = await setup(t);
+  await assert.rejects(client.prepare([...calls, { to: safeAddress.toLowerCase(), value: "0", data: "0xe318b52b" }]), /self_call/);
+  assert.ok(!state.requests.some(req => req.url === "/prepare"));
+  assert.equal(state.signs, 1);
+  assert.equal(state.payments, 0);
+});
 for (const loginPatch of [
   { prepareUserOpUrl: "https://attacker.example/prepare" }, { receiptsUrl: "https://attacker.example/receipts" },
   { accAbstAddress: ownerAddress }, { accAbstParams: { ...rawSafe, threshold: "1" } },
