@@ -1,0 +1,5 @@
+# Base images are pinned by digest, so apt package versions are fixed by the
+# snapshot of that image. Pinning each package version would only break the
+# build when Debian moves a point release.
+ignored:
+  - DL3008
