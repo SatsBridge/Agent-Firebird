@@ -14,3 +14,16 @@
   Scripts that run only in Debian images may use `/bin/bash`.
 - actionlint parses a comment that starts with `# shellcheck` in a `run:`
   block as a ShellCheck directive.
+
+## 2026-12-03 — Second review against satsbridge-mcp e3a799d
+- Compare against the reference's current HEAD, not the audited commit:
+  12 later commits held the instance-name fix (`sepolia` = testnet3).
+- phoenixd 0.9.3 `GET /payments/incoming/{hash}`: unknown hash is 404
+  "Not found"; unpaid gives `isPaid:false`, `isExpired`, `expiresAt`.
+- NixOS lint: `nix shell nixpkgs#{shellcheck,yamllint,actionlint,gitleaks}`
+  works; nixpkgs hadolint fails to build (spdx/Cabal). Use the
+  `hadolint/hadolint` image with `-v .hadolint.yaml:/.config/hadolint.yaml`.
+- Smoke beside the live stack: set `PHOENIXD_LISTEN_PORT`/`HELIOS_LISTEN_PORT`
+  to free ports with `-p <name>-smoke`, else the published ports collide.
+- A vault backend that is unreachable makes `vault_status` wait for the 75 s
+  login timeout. Give stdio smoke drivers a timeout above that.

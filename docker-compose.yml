@@ -5,7 +5,8 @@
 # helios    - Ethereum light client on Sepolia. Verifies execution data
 #             against the beacon chain. Holds no keys.
 #
-# mcp       - Phoenixd tools over MCP stdio.
+# mcp       - Phoenixd tools and optional LNURL vault tools over MCP stdio.
+#             Joins both networks; holds the Phoenixd API password only.
 #
 # The wallet and light client are on separate networks. Both APIs are
 # published on loopback only.
@@ -18,6 +19,7 @@ services:
     image: agent-firebird-mcp:0.1.0
     environment:
       SATSBRIDGE_URL: ${SATSBRIDGE_URL:-}
+      SATSBRIDGE_INSTANCE: ${SATSBRIDGE_INSTANCE:-sepolia}
       SATSBRIDGE_SAFE_ADDRESS: ${SATSBRIDGE_SAFE_ADDRESS:-}
       VAULT_MAX_FEE_SAT: ${VAULT_MAX_FEE_SAT:-5000}
       EVM_RPC_URL: http://helios:8545

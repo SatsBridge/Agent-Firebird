@@ -174,3 +174,12 @@ with a local JSON-RPC fixture; no live ETH or Lightning payment was made. Follow
 the root README's funding/round-trip steps to test a funded vault. Keep sends
 serial and wait for finality because Helios does not expose a trusted pending
 nonce pool. No Anvil, extra node, key-management service or wallet UI was added.
+
+## Reference update, 2026-12-03
+
+The reference moved to commit `e3a799d`. Its new vault-relevant change is
+the instance name (`SATSBRIDGE_INSTANCE`): a Bitcoin testnet3 deployment is
+`sepolia`, and `testnet` on satsbridge.com bills mainnet Lightning. Firebird
+now uses the configured instance (default `sepolia`) and binds it in the
+identity pin. See the
+[second review](mcp-security-review.md#second-review-and-reference-comparison-2026-12-03).

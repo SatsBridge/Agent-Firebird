@@ -178,7 +178,7 @@ test("wrong chain and a hung login time out without signing", async t => {
 });
 test("close cancels a login wait and an SSE reconnect is abortable", async t => {
   const { base } = await setup(t);
-  const session = new VaultSession({ base, timeoutMs: 1000, reconnectMs: 1, idleMs: 10,
+  const session = new VaultSession({ base, instance: "sepolia", timeoutMs: 1000, reconnectMs: 1, idleMs: 10,
     sign: async () => {}, audit: async () => {}, pin: async () => {} });
   const login = session.login();
   setTimeout(() => session.close(), 25);
@@ -247,4 +247,56 @@ test("an expired bearer on a vault HTTP request invalidates login for the next e
   assert.ok(result.accAbstOpK1);
   assert.equal(state.signs, 2);
   assert.equal(state.payments, 0);
+});
+
+test("the vault stream uses the configured instance; sepolia is the default and others are refused", async t => {
+  const first = await setup(t);
+  await first.client.status();
+  assert.deepEqual([...new Set(first.state.instances)], ["sepolia"]);
+  const second = await setup(t, { instance: "testnet" });
+  await second.client.status();
+  assert.deepEqual([...new Set(second.state.instances)], ["testnet"]);
+  assert.throws(() => new VaultClient({}, { base: "https://example.com", rpc: "https://rpc.example", maxFeeSat: 1, dataDir: "/tmp", instance: "mainnet" }), /Unsupported vault instance/);
+  const old = { url: process.env.SATSBRIDGE_URL, instance: process.env.SATSBRIDGE_INSTANCE };
+  try {
+    process.env.SATSBRIDGE_URL = "https://example.com";
+    process.env.SATSBRIDGE_INSTANCE = "arbitrum";
+    assert.throws(() => vaultFromEnv({}), /Unsupported vault instance/);
+    process.env.SATSBRIDGE_INSTANCE = "testnet";
+    assert.ok(vaultFromEnv({}));
+  } finally {
+    for (const [key, value] of [["SATSBRIDGE_URL", old.url], ["SATSBRIDGE_INSTANCE", old.instance]]) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+  }
+});
+test("the identity pin binds the instance; a pin without one is a testnet pin", async t => {
+  const first = await setup(t);
+  await first.client.status();
+  const pin = JSON.parse(await readFile(`${first.dataDir}/safe.json`, "utf8"));
+  assert.equal(pin.instance, "sepolia");
+  const moved = new VaultClient(first.phoenixd, { base: first.base, rpc: `${first.base}/rpc`, dataDir: first.dataDir,
+    maxFeeSat: 100, timeoutMs: 200, loginTimeoutMs: 300, instance: "testnet" });
+  t.after(() => moved.close());
+  await assert.rejects(moved.status(), /pin mismatch/);
+  const { instance: _instance, ...legacy } = pin;
+  await writeFile(`${first.dataDir}/safe.json`, JSON.stringify(legacy));
+  moved.close();
+  assert.equal((await moved.status()).address, safeAddress);
+  first.client.close();
+  await assert.rejects(first.client.status(), /pin mismatch/);
+});
+test("a matching configured Safe needs no stored pin", async t => {
+  const { client, dataDir } = await setup(t, { expectedSafe: safeAddress.toLowerCase() });
+  assert.equal((await client.status()).address, safeAddress);
+  await assert.rejects(readFile(`${dataDir}/safe.json`), { code: "ENOENT" });
+});
+test("commit keeps polling after a failed receipt lookup and does not pay again", async t => {
+  const { client, state } = await setup(t);
+  const plan = await client.prepare(calls);
+  state.receiptRows = [{ receiptType: "userOp", receipt: {} }];
+  setTimeout(() => { state.receiptRows = [receipt(plan.userOpHash)]; }, 300);
+  const result = await client.commit(plan.accAbstOpK1, 5000);
+  assert.equal(result.status, "committed");
+  assert.equal(state.payments, 1);
 });

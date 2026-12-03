@@ -111,6 +111,20 @@ const outgoingPaymentRowSchema = z.object({
   completedAt: z.number().nullable().optional(),
 });
 
+/**
+ * `GET /payments/incoming/{hash}` (phoenixd 0.9.3). An unknown hash is HTTP
+ * 404. Unlisted fields - `preimage`, `invoice`, `description` - are dropped
+ * by zod and never leave this module. Checked on the live node 2026-12-03.
+ */
+const incomingPaymentSchema = z.object({
+  type: z.literal("incoming_payment"),
+  isPaid: z.boolean(),
+  isExpired: z.boolean().nullable().optional(),
+  receivedSat: z.number(),
+  expiresAt: z.number().nullable().optional(),
+  completedAt: z.number().nullable().optional(),
+});
+
 export type Balance = z.infer<typeof balanceSchema>;
 export type Channel = z.infer<typeof channelSchema>;
 export type NodeInfo = z.infer<typeof nodeInfoSchema>;
@@ -133,6 +147,19 @@ export type OutgoingStatus =
       /** Sats that left the wallet, routing fee included. */
       readonly sentSat: number;
       readonly routingFeeSat: number;
+    };
+
+/** What phoenixd's own database says about an invoice this node issued. */
+export type IncomingStatus =
+  /** No invoice with this hash on this node. This is not the same as unpaid. */
+  | { readonly status: "unknown" }
+  | { readonly status: "pending"; readonly expiresAt: number | undefined }
+  /** Unpaid and past its expiry. */
+  | { readonly status: "expired" }
+  | {
+      readonly status: "paid";
+      readonly receivedSat: number;
+      readonly completedAt: number | undefined;
     };
 
 /**
@@ -431,6 +458,43 @@ export class PhoenixdClient {
     return payment.completedAt === null || payment.completedAt === undefined
       ? { status: "pending" }
       : { status: "failed" };
+  }
+
+  /** Whether an invoice this node issued was paid. The preimage is not returned. */
+  async getIncomingByHash(paymentHash: string): Promise<IncomingStatus> {
+    if (!/^[0-9a-fA-F]{64}$/.test(paymentHash)) {
+      throw new Error("getIncomingByHash: not a 32-byte hex payment hash");
+    }
+
+    let body: unknown;
+
+    try {
+      body = await this.get(`payments/incoming/${paymentHash}`);
+    } catch (error) {
+      if (error instanceof PhoenixdError && error.status === 404) {
+        return { status: "unknown" };
+      }
+
+      throw error;
+    }
+
+    if (body === null) {
+      return { status: "unknown" };
+    }
+
+    const payment = incomingPaymentSchema.parse(body);
+
+    if (payment.isPaid) {
+      return {
+        completedAt: payment.completedAt ?? undefined,
+        receivedSat: payment.receivedSat,
+        status: "paid",
+      };
+    }
+
+    return payment.isExpired === true
+      ? { status: "expired" }
+      : { expiresAt: payment.expiresAt ?? undefined, status: "pending" };
   }
 
   /** One page of outgoing payments, with preimages and invoices removed. */

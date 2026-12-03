@@ -68,7 +68,7 @@ try {
   assert.equal(initialized.serverInfo.name, "firebird-phoenixd");
   child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
   const tools = await rpc("tools/list");
-  for (const name of ["create_invoice", "pay_invoice", "get_outgoing_by_hash"]) {
+  for (const name of ["create_invoice", "decode_invoice", "pay_invoice", "get_outgoing_by_hash", "get_incoming_by_hash"]) {
     assert.ok(tools.tools.some(tool => tool.name === name), `Missing tool ${name}`);
   }
 
@@ -94,7 +94,15 @@ try {
       && mainBalance.balanceSat > amountSat && peerBalance.balanceSat > amountSat,
     "E2E wallets need channels and spendable testnet sats for the payment amount plus routing fees. Fund the addresses above, then rerun.");
 
+    const unknown = await tool("get_incoming_by_hash", { paymentHash: "00".repeat(32) });
+    assert.deepEqual(unknown, { status: "unknown" });
+
     const toPeer = await peer.createInvoice({ amountSat, description: "Firebird E2E main to peer", expirySeconds: 600 });
+    const decoded = await tool("decode_invoice", { invoice: toPeer.serialized });
+    assert.equal(decoded.chain, "testnet3");
+    assert.equal(decoded.paymentHash, toPeer.paymentHash);
+    assert.equal(decoded.amount, amountSat * 1000);
+    assert.equal(decoded.description, "Firebird E2E main to peer");
     // Print the hash before paying so an interrupted run can be reconciled.
     console.log(`Paying main -> peer, paymentHash=${toPeer.paymentHash}`);
     const paid = await tool("pay_invoice", { invoice: toPeer.serialized });
@@ -108,6 +116,9 @@ try {
     console.log("PASS main -> peer settled on both wallets");
 
     const toMain = await tool("create_invoice", { amountSat, description: "Firebird E2E peer to main", expirySeconds: 600 });
+    const unpaid = await tool("get_incoming_by_hash", { paymentHash: toMain.paymentHash });
+    assert.equal(unpaid.status, "pending");
+    assert.ok(unpaid.expiresAt > Date.now());
     console.log(`Paying peer -> main, paymentHash=${toMain.paymentHash}`);
     const returned = await peer.payInvoice(toMain.serialized);
     assert.equal(returned.paymentHash, toMain.paymentHash);
@@ -116,6 +127,10 @@ try {
     assert.equal(peerOutgoing.status, "succeeded");
     const mainPassword = readFileSync("/run/secrets/phoenixd_password", "utf8").trim();
     await incoming("http://phoenixd:9740", mainPassword, toMain.paymentHash, amountSat);
+    const received = await tool("get_incoming_by_hash", { paymentHash: toMain.paymentHash });
+    assert.equal(received.status, "paid");
+    assert.equal(received.receivedSat, amountSat);
+    assert.ok(!JSON.stringify(received).includes("preimage"));
     console.log("PASS peer -> main settled on both wallets");
   }
 } catch (error) {

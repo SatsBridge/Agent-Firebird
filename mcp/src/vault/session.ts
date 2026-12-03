@@ -3,6 +3,14 @@ import { z } from "zod";
 import { authUrl, ownUrl, VaultError } from "./lnurl.js";
 import { address, challenge, validateSafe, type Safe } from "./security.js";
 
+/**
+ * lnurl2evm instance names, not chains. Both are Sepolia: `sepolia` is the
+ * Bitcoin testnet3 deployment; `testnet` on satsbridge.com bills mainnet
+ * Lightning, so its invoices fail the testnet3 checks before payment.
+ */
+export const VAULT_INSTANCES = ["sepolia", "testnet"] as const;
+export type VaultInstance = (typeof VAULT_INSTANCES)[number];
+
 const initSchema = z.object({ type: z.literal("init"), sessionK1: challenge, chainId: z.literal(11155111), signSessionK1Lnurl: z.string() });
 const ownerSchema = z.object({ type: z.literal("prepareLogin"), sessionK1: challenge, counterpartyKey: z.string(), counterpartyAddress: address });
 const loginSchema = z.object({ type: z.literal("logined"), accAbstType: z.literal("safe"), accAbstParams: z.unknown(),
@@ -11,6 +19,7 @@ type Event = Record<string, unknown>;
 export type Snapshot = { safe: Safe; address: string; deployed: boolean; prepareUrl: string; receiptsUrl: string };
 export type SessionOptions = {
   base: string;
+  instance: VaultInstance;
   sign: (lnurl: string) => Promise<void>;
   audit: (event: Event) => Promise<void>;
   pin: (address: string, ownerKey: string) => Promise<void>;
@@ -113,7 +122,7 @@ export class VaultSession {
       };
       arm();
       try {
-        const url = new URL("/api/v1/vault/testnet?prepare=no", this.options.base);
+        const url = new URL(`/api/v1/vault/${this.options.instance}?prepare=no`, this.options.base);
         const res = await fetch(url, { redirect: "error", signal: AbortSignal.any([signal, connection.signal]),
           headers: { accept: "text/event-stream", ...(this.token ? { authorization: `Bearer ${this.token}` } : {}) } });
         if ([401, 422].includes(res.status)) { this.token = undefined; this.current = undefined; this.init = undefined; this.owner = undefined; }

@@ -31,17 +31,31 @@ random_hex() {
   od -An -tx1 -N32 /dev/urandom | tr -d ' \n'
 }
 
+tmp=""
+trap '[[ -z ${tmp} ]] || rm -f -- "${tmp}"' EXIT
+
 write_secret() {
   local name=$1 value=$2
   local path="${secrets_dir}/${name}"
 
-  if [[ -s ${path} ]]; then
+  if [[ -e ${path} ]]; then
+    [[ -s ${path} ]] || { printf '%s is empty. Delete it and run again.\n' "${path}" >&2; exit 1; }
     printf 'kept    %s\n' "${name}"
     return
   fi
 
-  (umask 022 && printf '%s\n' "${value}" >"${path}")
-  printf 'created %s\n' "${name}"
+  # Write aside, then link into place: an interrupted run leaves no partial
+  # secret, and a link never replaces a file that a parallel run made.
+  tmp=$(mktemp "${path}.XXXXXX")
+  printf '%s\n' "${value}" >"${tmp}"
+  chmod 0644 -- "${tmp}"
+  if ln -- "${tmp}" "${path}" 2>/dev/null; then
+    printf 'created %s\n' "${name}"
+  else
+    printf 'kept    %s\n' "${name}"
+  fi
+  rm -f -- "${tmp}"
+  tmp=""
 }
 
 mkdir -p -- "${secrets_dir}"

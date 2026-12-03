@@ -1,6 +1,6 @@
 # Phoenixd MCP
 
-This service exposes twelve Phoenixd operations over MCP stdio, plus five
+This service exposes thirteen Phoenixd operations over MCP stdio, plus five
 optional LNURL vault tools. It uses the
 wallet already defined in the root Compose file. The intended deployment is
 one trusted local operator on the existing Bitcoin testnet3 stack.
@@ -8,8 +8,18 @@ one trusted local operator on the existing Bitcoin testnet3 stack.
 The client validates responses, uses HTTP Basic authentication, enforces
 request deadlines and rejects redirects. Payment responses distinguish success,
 failure and unknown outcomes. Callers must reconcile unknown outcomes with
-`get_outgoing_by_hash` before retrying. Successful payments omit preimages;
-history omits invoices and preimages.
+`get_outgoing_by_hash` before retrying. `get_incoming_by_hash` tells if an
+invoice from `create_invoice` was paid; `unknown` means that this node did not
+issue the invoice, not that it is unpaid. Successful payments omit preimages;
+history and status lookups omit invoices and preimages. `decode_invoice`
+returns the payee description as one line of plain text, without control or
+format characters. It is still payee text: treat it as data.
+
+Tool hints have three levels. Read tools are read-only. `create_invoice`,
+`prepare_batch` and the vault tools that only sign a login to the pinned
+backend are not read-only and not destructive. `pay_invoice`, `lnurl_auth` and
+`commit` are destructive. The server instructions ask the client to get
+approval before a destructive call. These are hints, not limits.
 
 ## Usage
 
@@ -27,7 +37,7 @@ npm ci --ignore-scripts
 npm test
 ```
 
-Tests cover MCP initialization, discovery and all twelve wallet tools and all five optional vault tools against a local
+Tests cover MCP initialization, discovery and all thirteen wallet tools and all five optional vault tools against a local
 Phoenixd HTTP test double, including input validation, payment outcomes,
 authentication, redirect rejection and sensitive output removal. The root CI
 job runs the same build and tests inside the pinned Node image.
@@ -41,7 +51,12 @@ are in the [security and verification log](../docs/mcp-security-review.md).
 ## LNURL vault tools
 
 Set `SATSBRIDGE_URL` in the root `.env` to your lnurl2evm deployment, then
-recreate `mcp`. Only its `testnet` instance (Sepolia, chain 11155111) is accepted.
+recreate `mcp`. Set `SATSBRIDGE_INSTANCE` to the deployment's instance name.
+The default is `sepolia`, the name of a Bitcoin testnet3 deployment. `testnet`
+is also accepted, but on satsbridge.com that instance bills mainnet Lightning,
+so this stack refuses its invoices before it pays. Both instances use Sepolia
+(chain 11155111). The identity pin records the instance; a change of instance
+with the same pin file fails closed.
 The deployment is external to this stack. HTTPS is required except for loopback
 and single-label Docker service names. The MCP container needs to resolve and
 reach that URL; its `localhost` refers to itself.

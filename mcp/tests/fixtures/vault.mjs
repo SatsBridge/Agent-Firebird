@@ -38,7 +38,7 @@ export function receipt(hash, success = true) {
 }
 export async function backend() {
   const streams = new Set();
-  const state = { requests: [], signs: 0, payments: 0, receiptRows: [], paymentStatus: { status: "none" },
+  const state = { requests: [], instances: [], signs: 0, payments: 0, receiptRows: [], paymentStatus: { status: "none" },
     loginPatch: {}, ownerPatch: {}, initPatch: {}, preparePatch: {}, responseStatus: 200, invoicePatch: {},
     responseBody: undefined, signError: undefined, payError: undefined, payMismatch: false, chainId: "0xaa36a7" };
   let base;
@@ -47,7 +47,9 @@ export async function backend() {
     let body = "";
     for await (const chunk of req) body += chunk;
     state.requests.push({ url: req.url, body, method: req.method, authorization: req.headers.authorization });
-    if (req.url.startsWith("/api/v1/vault/testnet?")) {
+    const stream = /^\/api\/v1\/vault\/([a-z]+)\?/.exec(req.url);
+    if (stream) {
+      state.instances.push(stream[1]);
       res.writeHead(state.streamStatus ?? 200, { "content-type": "text/event-stream" });
       if (state.streamStatus && state.streamStatus !== 200) { res.end(); return; }
       streams.add(res);

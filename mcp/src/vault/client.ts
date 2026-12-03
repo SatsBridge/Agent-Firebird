@@ -8,11 +8,12 @@ import { createPublicClient, http } from "viem";
 import { sepolia } from "viem/chains";
 import { PhoenixdClient, PaymentFailedError } from "../phoenixd/client.js";
 import { ownUrl, serviceUrl, VaultError } from "./lnurl.js";
-import { VaultSession, type Snapshot } from "./session.js";
+import { VAULT_INSTANCES, VaultSession, type Snapshot, type VaultInstance } from "./session.js";
 import { address, hash, prepareSchema, same, uint, validatePrepared, wireCall, type Prepared, type WireCall } from "./security.js";
 
 export type VaultOptions = {
   base: string;
+  instance?: VaultInstance;
   rpc: string;
   dataDir: string;
   expectedSafe?: string;
@@ -66,13 +67,15 @@ export class VaultClient {
     serviceUrl(options.base);
     serviceUrl(options.rpc);
     if (options.expectedSafe) address.parse(options.expectedSafe);
+    if (!VAULT_INSTANCES.includes(this.instance)) throw new VaultError("Unsupported vault instance.");
     if (!Number.isSafeInteger(options.maxFeeSat) || options.maxFeeSat <= 0 || options.maxFeeSat > Math.floor(Number.MAX_SAFE_INTEGER / 1000)) throw new VaultError("Invalid vault fee ceiling.");
-    this.session = new VaultSession({ base: options.base,
+    this.session = new VaultSession({ base: options.base, instance: this.instance,
       sign: lnurl => phoenixd.lnurlAuth(lnurl), audit: event => this.audit(event),
       pin: (safe, ownerKey) => this.pin(safe, ownerKey),
       ...(options.loginTimeoutMs === undefined ? {} : { timeoutMs: options.loginTimeoutMs }),
     });
   }
+  private get instance(): VaultInstance { return this.options.instance ?? "sepolia"; }
   close(): void { this.session.close(); }
   private async audit(event: Record<string, unknown>): Promise<void> {
     await mkdir(this.options.dataDir, { recursive: true, mode: 0o700 });
@@ -87,7 +90,7 @@ export class VaultClient {
       return;
     }
     const file = `${this.options.dataDir}/safe.json`;
-    const observation = { origin: new URL(this.options.base).origin, chainId: 11155111, safe, ownerKey };
+    const observation = { origin: new URL(this.options.base).origin, instance: this.instance, chainId: 11155111, safe, ownerKey };
     await mkdir(dirname(file), { recursive: true, mode: 0o700 });
     const temporary = `${file}.${randomUUID()}.tmp`;
     try {
@@ -96,8 +99,9 @@ export class VaultClient {
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
       }
     } finally { await rm(temporary, { force: true }); }
-    const pinned = z.object({ origin: z.string(), chainId: z.literal(11155111), safe: address, ownerKey: z.string() }).parse(JSON.parse(await readFile(file, "utf8")));
-    if (pinned.origin !== observation.origin || !same(pinned.safe, safe) || !same(pinned.ownerKey, ownerKey)) throw new VaultError("Stored Safe or owner pin mismatch.");
+    // Pins written before the instance setting existed were for `testnet`.
+    const pinned = z.object({ origin: z.string(), instance: z.string().default("testnet"), chainId: z.literal(11155111), safe: address, ownerKey: z.string() }).parse(JSON.parse(await readFile(file, "utf8")));
+    if (pinned.origin !== observation.origin || pinned.instance !== observation.instance || !same(pinned.safe, safe) || !same(pinned.ownerKey, ownerKey)) throw new VaultError("Stored Safe or owner pin mismatch.");
   }
   private async request(url: string, init: RequestInit = {}): Promise<unknown> {
     ownUrl(url, this.options.base);
@@ -238,7 +242,7 @@ export class VaultClient {
 export function vaultFromEnv(phoenixd: PhoenixdClient): VaultClient | undefined {
   if (!process.env.SATSBRIDGE_URL?.trim()) return undefined;
   return new VaultClient(phoenixd, {
-    base: process.env.SATSBRIDGE_URL, rpc: process.env.EVM_RPC_URL || "http://helios:8545",
+    base: process.env.SATSBRIDGE_URL, instance: (process.env.SATSBRIDGE_INSTANCE || "sepolia") as VaultInstance, rpc: process.env.EVM_RPC_URL || "http://helios:8545",
     dataDir: process.env.VAULT_DATA_DIR || "/data/vault", maxFeeSat: Number(process.env.VAULT_MAX_FEE_SAT || 5000),
     ...(process.env.SATSBRIDGE_SAFE_ADDRESS ? { expectedSafe: process.env.SATSBRIDGE_SAFE_ADDRESS } : {}),
   });

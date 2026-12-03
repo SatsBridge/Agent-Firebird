@@ -37,9 +37,13 @@ HELIOS_EXECUTION_RPC=https://your-provider/key scripts/init-secrets.sh
 ## Phoenixd MCP
 
 The MCP service provides node information, balance, receiving invoices and
-addresses, fee estimates, invoice decoding, invoice payments, outgoing payment
-history and LNURL-auth. Payments and signing execute directly. Anyone able to
-launch an MCP session has authority to spend the wallet balance and sign challenges.
+addresses, fee estimates, invoice decoding, invoice payments, payment status
+by hash in both directions, outgoing payment history and LNURL-auth. Payments
+and signing execute directly. Anyone able to launch an MCP session has
+authority to spend the wallet balance and sign challenges. Tool hints mark
+`pay_invoice`, `lnurl_auth` and `commit` as destructive, and the server
+instructions tell the client to get approval before it calls them. Hints and
+instructions are advice to the client. They do not enforce limits.
 
 Start the stack, then configure a local MCP client with this stdio command.
 Use the absolute repository path for `--project-directory`.
@@ -62,7 +66,8 @@ Each connection starts its own MCP process inside the running container.
 The service reads the existing Phoenixd password from a mounted secret and
 connects to `http://phoenixd:9740`. The MCP transport uses stdio.
 
-Set `SATSBRIDGE_URL` in `.env` and recreate `mcp` to enable `vault_status`,
+Set `SATSBRIDGE_URL` (and `SATSBRIDGE_INSTANCE`, default `sepolia`) in `.env`
+and recreate `mcp` to enable `vault_status`,
 `get_vault_balance`, `prepare_batch`, `commit` and `get_receipts` for an external
 lnurl2evm testnet deployment. Vault balances use Helios on Sepolia. See the
 [LNURL vault guide](mcp/README.md#lnurl-vault-tools) for validation, account
@@ -112,7 +117,9 @@ E2E_AMOUNT_SAT=100 docker compose --profile e2e run --rm --build mcp-e2e
 The runner starts the real MCP executable over stdio, pays a peer invoice
 through `pay_invoice`, then creates an invoice through `create_invoice` and
 pays it from the peer. Both directions require a settled outgoing record and
-a matching paid incoming record with the expected hash and amount.
+a matching paid incoming record with the expected hash and amount. The runner
+also checks `decode_invoice` before it pays, and `get_incoming_by_hash` for an
+unknown hash, an unpaid invoice and the paid invoice.
 Missing funding or failed settlement produces a nonzero exit status.
 
 Payment hashes are printed before sending. If a run is interrupted or reports

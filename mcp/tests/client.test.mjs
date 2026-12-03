@@ -94,3 +94,43 @@ test("history defaults, optional query fields, fee units and redaction", async (
   stub(null, 204);
   assert.deepEqual(await client().listOutgoing(), []);
 });
+
+for (const status of [204, 404]) {
+  test(`unknown incoming hash HTTP ${status} becomes unknown`, async () => {
+    stub(null, status);
+    assert.deepEqual(await client().getIncomingByHash(hash), { status: "unknown" });
+  });
+}
+
+for (const [fields, expected] of [
+  [{ isPaid: true, receivedSat: 10, completedAt: 2 }, { status: "paid", receivedSat: 10, completedAt: 2 }],
+  [{ isPaid: true, receivedSat: 10, completedAt: null }, { status: "paid", receivedSat: 10, completedAt: undefined }],
+  [{ isPaid: false, isExpired: false, receivedSat: 0, expiresAt: 5 }, { status: "pending", expiresAt: 5 }],
+  [{ isPaid: false, receivedSat: 0 }, { status: "pending", expiresAt: undefined }],
+  [{ isPaid: false, isExpired: true, receivedSat: 0 }, { status: "expired" }],
+]) {
+  test(`incoming status ${JSON.stringify(fields)} omits preimage and invoice`, async () => {
+    stub({ type: "incoming_payment", preimage: "secret", invoice: "lntb1secret", description: "d", ...fields });
+    const result = await client().getIncomingByHash(hash);
+    assert.deepEqual(result, expected);
+    assert.ok(!JSON.stringify(result).includes("secret"));
+  });
+}
+
+test("incoming lookup rejects bad hashes before fetch and propagates other errors", async () => {
+  globalThis.fetch = () => assert.fail("must reject before fetch");
+  await assert.rejects(client().getIncomingByHash("../getbalance"));
+  stub("failure", 500);
+  await assert.rejects(client().getIncomingByHash(hash));
+  stub({ type: "outgoing_payment", isPaid: true, receivedSat: 1 });
+  await assert.rejects(client().getIncomingByHash(hash));
+});
+
+test("empty and plain-text success bodies are read as null and text", async () => {
+  globalThis.fetch = async () => new Response("", { status: 200 });
+  await assert.rejects(client().getBalance());
+  globalThis.fetch = async () => new Response("lno1plainoffer", { status: 200 });
+  assert.equal(await client().getOffer(), "lno1plainoffer");
+  globalThis.fetch = async () => new Response("must have one channel", { status: 200 });
+  assert.equal(await client().getLnAddress(), undefined);
+});
