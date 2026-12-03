@@ -36,7 +36,7 @@ HELIOS_EXECUTION_RPC=https://your-provider/key scripts/init-secrets.sh
 
 ## Phoenixd MCP
 
-The MCP service has 21 wallet tools:
+The MCP service has 20 wallet tools:
 
 | Group | Tools |
 |---|---|
@@ -45,12 +45,12 @@ The MCP service has 21 wallet tools:
 | Inspect | `decode_invoice`, `decode_offer` |
 | Pay | `pay_invoice`, `pay_offer`, `pay_lightning_address`, `pay_on_chain` (splice-out), `bump_fee` (CPFP) |
 | Status and history | `get_incoming_by_hash`, `get_outgoing_by_hash`, `get_outgoing_by_id`, `list_incoming`, `list_outgoing` |
-| Sign | `lnurl_auth` |
 
-Payments and signing execute directly. Anyone able to launch an MCP session
-has authority to spend the wallet balance and sign challenges. Tool hints mark
-the pay tools, `bump_fee`, `lnurl_auth` and `commit` as destructive, and the
-server instructions tell the client to get approval before it calls them.
+Payments execute directly. Anyone able to launch an MCP session has authority
+to spend the wallet balance. No tool signs a caller-provided LNURL challenge;
+only the vault asks Phoenixd for signatures, after its own checks. Tool hints
+mark the pay tools, `bump_fee` and `commit` as destructive, and the server
+instructions tell the client to get approval before it calls them.
 Hints and instructions are advice to the client. They do not enforce limits.
 There is no `sendAll`, no invoice webhook and no channel close.
 
@@ -245,10 +245,10 @@ for LNURL features and small Firebird changes. At this time it is upstream
   `HELIOS_CHECKPOINT` to a finalized block root that you checked yourself.
   `--load-external-fallback` is never used.
 - **Payments to counterparties' servers.** `pay_lightning_address` makes
-  phoenixd resolve the domain (BIP-353 DNS or LNURL-pay over HTTPS), and
-  `lnurl_auth` makes it call the callback. Both requests come from the wallet
-  container. `pay_on_chain` and `bump_fee` refuse fee rates above
-  500 sat/vbyte; phoenixd refuses addresses of other chains.
+  phoenixd resolve the domain (BIP-353 DNS or LNURL-pay over HTTPS). The
+  request comes from the wallet container. `pay_on_chain` and `bump_fee`
+  refuse fee rates above 500 sat/vbyte; phoenixd refuses addresses of other
+  chains.
 - **Back up the phoenixd volume** (`agent-firebird_phoenixd_testnet_data`). It
   holds `seed.dat`. One seed must never run in two phoenixd instances at the
   same time: this force-closes channels.

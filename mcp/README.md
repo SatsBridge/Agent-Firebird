@@ -1,6 +1,6 @@
 # Phoenixd MCP
 
-This service exposes 21 Phoenixd tools over MCP stdio, plus five
+This service exposes 20 Phoenixd tools over MCP stdio, plus five
 optional LNURL vault tools. It uses the
 wallet already defined in the root Compose file. The intended deployment is
 one trusted local operator on the existing Bitcoin testnet3 stack.
@@ -43,16 +43,16 @@ Other behavior to know:
 Tool hints have three levels. Read tools are read-only. `create_invoice`,
 `create_offer`, `prepare_batch` and the vault tools that only sign a login to
 the pinned backend are not read-only and not destructive. `pay_invoice`,
-`pay_offer`, `pay_lightning_address`, `pay_on_chain`, `bump_fee`,
-`lnurl_auth` and `commit` are destructive. The server instructions ask the client to get
+`pay_offer`, `pay_lightning_address`, `pay_on_chain`, `bump_fee` and
+`commit` are destructive. The server instructions ask the client to get
 approval before a destructive call. These are hints, not limits.
 
 ## Usage
 
 See the [root README](../README.md#phoenixd-mcp) for startup and MCP client
-configuration. Payments spend wallet funds directly, and LNURL-auth signs
-caller-provided challenges. Anyone able to launch an MCP session has these
-authorities.
+configuration. Payments spend wallet funds directly. Anyone able to launch an
+MCP session has that authority. No tool signs a caller-provided LNURL
+challenge; only the vault asks Phoenixd for signatures.
 
 ## Verification
 
@@ -63,7 +63,7 @@ npm ci --ignore-scripts
 npm test
 ```
 
-Tests cover MCP initialization, discovery and all 21 wallet tools and all five optional vault tools against a local
+Tests cover MCP initialization, discovery and all 20 wallet tools and all five optional vault tools against a local
 Phoenixd HTTP test double, including input validation, payment outcomes,
 authentication, redirect rejection and sensitive output removal. The root CI
 job runs the same build and tests inside the pinned Node image.

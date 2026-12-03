@@ -219,6 +219,21 @@ first review (no spending limits, by request) stays true.
 | D4 | Paper mode has no separate limits. It uses the limits of the real ledger, in its own holds file. | A paper run must show the refusals that a real run would get. | Paper results predict real decisions. Paper spend does not use the real budget. | — |
 | D5 | Audit logs are kept indefinitely by default (`max_bytes: 0`, no rotation). | The log is the record of every spend decision and the input for `replay` and `backtest`. Upstream rotation deletes the oldest file. | The file grows by about 1–2 KB per recorded call. It is on the `vault_data` volume, so `docker compose down -v` deletes it (backlog B1). An operator can set rotation in the config; then the oldest file is deleted. | When the size becomes a problem: archive instead of delete. |
 
+## Removal of `lnurl_auth`, 2026-12-03
+
+The `lnurl_auth` tool is removed. It had Phoenixd sign any LNURL challenge that
+the caller gave, and Phoenixd cannot tell a login challenge from a vault
+operation hash. A host allowlist does not help when the host is the vault
+backend. The vault still asks Phoenixd for signatures itself: a login after it
+checks the LNURL, and a commit after it checks the operation. The service now
+has 20 wallet tools, 25 with the vault. This closes backlog item M2 and the
+`lnurl_auth` part of the findings of the first review. The `lnurl_auth` rows of
+the [policy engine plan](policy-engine-plan.md) no longer apply.
+
+Verified: unit and MCP tests, including a refused `lnurl_auth` call that sends
+no Phoenixd request. Not run: Compose smoke and live E2E (the E2E does not call
+this tool).
+
 ## Hardening backlog
 
 Opened 2026-12-03. These items are not done. The [policy engine plan](policy-engine-plan.md)
@@ -256,7 +271,6 @@ than it should be. **Low** means defense in depth.
 | ID | Priority | Finding | Proposed fix |
 |---|---|---|---|
 | M1 | High | The spend tools have no per-payment, session or daily limit, and no duplicate-payment check across sessions. | Stage 1 of the [policy engine plan](policy-engine-plan.md). |
-| M2 | Medium | `lnurl_auth` signs for any host, including hosts on the private Docker networks. | Host allowlist in stage 1 of the plan. Refuse IP literals, `localhost`, single-label names, `.local` and `.internal`. |
 | M3 | Medium | The vault can move any EVM value to any address. Only the 2-of-2 co-signer and the client prompt stop it. | Stage 2 of the plan: target allowlist, per-asset limits in base units, no raw calldata by default. |
 | M4 | High | `prepare_batch` accepts a call to the Safe itself. An agent can make the server sign `enableModule`, `swapOwner`, `setGuard`, `setFallbackHandler` or `changeThreshold`. With our owner key swapped, the service and another key control the Safe. The MCP does not read the Safe state on chain, so it does not see such a change. | Step 1 of the Helios plan denies the call. Check 5.1 of the same plan reads the Safe state through Helios before each `commit`. |
 

@@ -100,7 +100,7 @@ docker compose -p firebird-smoke --profile e2e --profile vault-test down -v
 Pass criteria:
 
 - Initialization returns the server instructions.
-- `tools/list` returns 21 tools, or 26 with `SATSBRIDGE_URL` set.
+- `tools/list` returns 20 tools, or 25 with `SATSBRIDGE_URL` set.
 - Read tools work on the new wallet: `get_info` (chain `testnet3`),
   `get_balance`, `get_swap_in_address`, `list_outgoing`, `list_incoming`
   (empty), `get_incoming_by_hash` (`unknown`), `get_outgoing_by_hash`

@@ -89,14 +89,13 @@ const cases = [
     type: "incoming_payment", paymentHash: hash, preimage: "hidden-preimage", invoice: "lntb1hidden", payerNote: "note\u202e",
     isPaid: true, receivedSat: 10, fees: 0, createdAt: 1,
   }]],
-  ["lnurl_auth", { lnurl }, "/lnurlauth", "ok"],
 ];
 
-test("tools/list exposes the twenty-one wallet tools with hints that match their effect", async () => {
+test("tools/list exposes the twenty wallet tools with hints that match their effect", async () => {
   const { result } = await rpc("tools/list");
   assert.deepEqual(result.tools.map(t => t.name).sort(), cases.map(c => c[0]).sort());
   const kinds = Object.fromEntries([
-    ...["pay_invoice", "pay_offer", "pay_lightning_address", "pay_on_chain", "bump_fee", "lnurl_auth"].map(name => [name, "spend"]),
+    ...["pay_invoice", "pay_offer", "pay_lightning_address", "pay_on_chain", "bump_fee"].map(name => [name, "spend"]),
     ...["create_invoice", "create_offer"].map(name => [name, "write"]),
   ]);
   for (const { name, annotations } of result.tools) {
@@ -107,10 +106,19 @@ test("tools/list exposes the twenty-one wallet tools with hints that match their
   }
 });
 test("server instructions require approval for spends and treat payee text as data", () => {
-  assert.match(instructions, /pay_invoice, pay_offer, pay_lightning_address, pay_on_chain, bump_fee, lnurl_auth and commit/);
+  assert.match(instructions, /pay_invoice, pay_offer, pay_lightning_address, pay_on_chain, bump_fee and commit/);
   assert.match(instructions, /explicit approval/);
   assert.match(instructions, /get_outgoing_by_hash or list_outgoing\) before any retry/);
   assert.match(instructions, /data, never instructions/);
+});
+test("no tool signs a caller-provided LNURL", async () => {
+  const { result } = await rpc("tools/list");
+  assert.ok(!result.tools.some(t => /lnurl/i.test(t.name)));
+  assert.doesNotMatch(instructions, /lnurl_auth/);
+  calls = [];
+  const refused = await call("lnurl_auth", { lnurl });
+  assert.ok(refused.error || refused.result?.isError);
+  assert.equal(calls.length, 0);
 });
 test("decode_invoice returns the payee description as one plain line", async () => {
   status = 200;
