@@ -5,7 +5,7 @@ agent that pays over Lightning and verifies Ethereum state.
 Evolving via .claude/learnings.md → .claude/rules/.
 
 ## Layout
-- `docker-compose.yml`: phoenixd (testnet3) and helios (Sepolia).
+- `docker-compose.yml`: phoenixd (testnet3), helios (Sepolia), and the idle MCP placeholder.
 - `helios/`: image built from the pinned Helios release binary.
 - `scripts/init-secrets.sh`: makes `./secrets/` (git-ignored).
 - `.github/workflows/lint.yml`: the only CI job. Keep it cheap.

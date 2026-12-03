@@ -7,8 +7,9 @@ Ethereum state without trust in an RPC provider.
 |---|---|---|---|
 | `phoenixd` | Lightning wallet (ACINQ phoenixd 0.9.3). Signs LNURL-auth, pays and receives. | Bitcoin testnet3 | Seed in its volume |
 | `helios` | Ethereum light client (a16z Helios 0.12.1). Verifies execution data against the beacon chain and serves it as JSON-RPC. | Sepolia | None |
+| `mcp` | Idle placeholder for the future MCP server. | None | None |
 
-The two services are on separate Docker networks, so neither can reach the
+The wallet and light client are on separate Docker networks, so neither can reach the
 other. Both APIs are published on `127.0.0.1` only.
 
 ## Requirements
@@ -23,7 +24,7 @@ other. Both APIs are published on `127.0.0.1` only.
 cp .env.example .env
 scripts/init-secrets.sh            # makes ./secrets/ (never committed)
 docker compose up -d
-docker compose ps                  # both services become "healthy"
+docker compose ps                  # phoenixd and helios become healthy, mcp stays running
 ```
 
 To use your own Sepolia execution RPC (it must support `eth_getProof`), set it

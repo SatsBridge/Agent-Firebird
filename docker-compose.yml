@@ -5,11 +5,27 @@
 # helios    - Ethereum light client on Sepolia. Verifies execution data
 #             against the beacon chain. Holds no keys.
 #
-# The two services are on separate networks, so neither can reach the other.
-# A future agent service joins both. Both APIs are published on loopback only.
+# mcp       - Idle placeholder for the future MCP server.
+#
+# The wallet and light client are on separate networks. Both APIs are
+# published on loopback only.
 name: agent-firebird
 
 services:
+  mcp:
+    # debian:trixie-slim (same base as Helios)
+    image: debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+    command: ["sleep", "infinity"]
+    init: true
+    restart: unless-stopped
+    user: "65534:65534"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    network_mode: none
+
   phoenixd:
     # acinq/phoenixd:0.9.3 (multi-arch index)
     image: acinq/phoenixd@sha256:f5cbe046104b430052438668b2383416fe1df3c1d808fea1eb76dc139144a32b
