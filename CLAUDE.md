@@ -7,6 +7,7 @@ Evolving via .claude/learnings.md → .claude/rules/.
 ## Layout
 - `docker-compose.yml`: phoenixd (testnet3), helios (Sepolia), and Phoenixd MCP.
 - `mcp/`: plain Phoenixd MCP over stdio, adapted from satsbridge-mcp.
+- `mcp/e2e/`: opt-in live payment tests against the test-only Phoenixd peer.
 - `helios/`: image built from the pinned Helios release binary.
 - `scripts/init-secrets.sh`: makes `./secrets/` (git-ignored).
 - `.github/workflows/lint.yml`: the only CI job. Keep it cheap.

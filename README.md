@@ -76,6 +76,46 @@ curl -s -H 'content-type: application/json' \
   http://127.0.0.1:8545
 ```
 
+## Live payment E2E profile
+
+The opt-in `e2e` profile adds `phoenixd-peer`, a separate testnet3 wallet,
+and the one-shot `mcp-e2e` runner. The peer has its own credentials and named
+volume. Its API is reachable on the test Docker network.
+
+Initialize the peer and print funding addresses for both wallets.
+
+```bash
+scripts/init-secrets.sh --e2e
+docker compose --profile e2e up -d --wait phoenixd-peer
+docker compose --profile e2e run --rm --build mcp-e2e node e2e/payments.mjs --init
+```
+
+Fund both printed addresses with Bitcoin testnet3 coins and wait for channels
+and spendable balances. Each run pays 10 sats in each direction plus routing
+fees. Phoenixd also charges for channel liquidity when funding a fresh wallet.
+Run the live test once both wallets are ready.
+
+```bash
+docker compose --profile e2e run --rm --build mcp-e2e
+# Optional amount for each direction.
+E2E_AMOUNT_SAT=100 docker compose --profile e2e run --rm --build mcp-e2e
+```
+
+The runner starts the real MCP executable over stdio, pays a peer invoice
+through `pay_invoice`, then creates an invoice through `create_invoice` and
+pays it from the peer. Both directions require a settled outgoing record and
+a matching paid incoming record with the expected hash and amount.
+Missing funding or failed settlement produces a nonzero exit status.
+
+Payment hashes are printed before sending. If a run is interrupted or reports
+an unknown outcome, reconcile those hashes on the sender before starting a new
+run. A new run creates new invoices.
+
+Stop the peer with `docker compose --profile e2e stop phoenixd-peer`. Its
+volume preserves the seed, channels and funding for the next test run.
+Default Compose startup leaves the E2E services disabled. CI checks the profile
+configuration and receipt assertions. Live payment tests require funded wallets.
+
 ## Security notes
 
 - **Secrets** are files in `./secrets/` (directory `0700`), mounted as compose

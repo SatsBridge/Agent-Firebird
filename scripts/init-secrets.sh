@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Makes the secret files that docker-compose.yml mounts. Existing files are
 # kept, so this is safe to run again; delete a file to make it new.
+# Pass --e2e to also make independent credentials for the test peer.
 #
 #   phoenixd_password          full-access phoenixd API password (random)
 #   phoenixd_password_limited  limited-access phoenixd API password (random)
@@ -12,6 +13,11 @@
 # 0644, because phoenixd (uid 1000) and Helios (uid 10001) read them as
 # different users inside their containers.
 set -euo pipefail
+
+if [[ $# -gt 1 || ($# -eq 1 && $1 != --e2e) ]]; then
+  printf 'Usage: %s [--e2e]\n' "$0" >&2
+  exit 1
+fi
 
 # Tested 2026-12-03: serves eth_getProof inside the window Helios needs. The
 # publicnode endpoint gave inconsistent heads and a short proof window.
@@ -43,3 +49,8 @@ chmod 0700 -- "${secrets_dir}"
 write_secret phoenixd_password "$(random_hex)"
 write_secret phoenixd_password_limited "$(random_hex)"
 write_secret helios_execution_rpc "${HELIOS_EXECUTION_RPC:-${DEFAULT_EXECUTION_RPC}}"
+
+if [[ ${1:-} == --e2e ]]; then
+  write_secret phoenixd_peer_password "$(random_hex)"
+  write_secret phoenixd_peer_password_limited "$(random_hex)"
+fi

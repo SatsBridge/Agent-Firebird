@@ -107,9 +107,68 @@ services:
       retries: 60
       start_period: 10s
 
+  phoenixd-peer:
+    profiles: [e2e]
+    # acinq/phoenixd:0.9.3 (multi-arch index)
+    image: acinq/phoenixd@sha256:f5cbe046104b430052438668b2383416fe1df3c1d808fea1eb76dc139144a32b
+    restart: unless-stopped
+    command:
+      - --chain=testnet
+      - --http-password-file=/run/secrets/phoenixd_peer_password
+      - --http-password-limited-access-file=/run/secrets/phoenixd_peer_password_limited
+    secrets:
+      - phoenixd_peer_password
+      - phoenixd_peer_password_limited
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - e2e
+    volumes:
+      - phoenixd_peer_testnet_data:/phoenix/.phoenix
+    healthcheck:
+      test: ["CMD", "bash", "-c", "echo > /dev/tcp/127.0.0.1/9740"]
+      interval: 5s
+      timeout: 2s
+      retries: 30
+      start_period: 10s
+
+  mcp-e2e:
+    profiles: [e2e]
+    build:
+      context: ./mcp
+    image: agent-firebird-mcp:0.1.0
+    command: ["node", "e2e/payments.mjs"]
+    init: true
+    depends_on:
+      phoenixd:
+        condition: service_healthy
+      phoenixd-peer:
+        condition: service_healthy
+    environment:
+      E2E_AMOUNT_SAT: ${E2E_AMOUNT_SAT:-10}
+    secrets:
+      - phoenixd_password
+      - phoenixd_peer_password
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - lightning
+      - e2e
+    volumes:
+      - ./mcp/e2e:/app/e2e:ro
+
 volumes:
   phoenixd_testnet_data:
   helios_sepolia_data:
+  phoenixd_peer_testnet_data:
 
 # File secrets, made by scripts/init-secrets.sh. Environment-sourced secrets
 # cannot be used: compose copies them into the container, and both services
@@ -121,7 +180,12 @@ secrets:
     file: ./secrets/phoenixd_password_limited
   helios_execution_rpc:
     file: ./secrets/helios_execution_rpc
+  phoenixd_peer_password:
+    file: ./secrets/phoenixd_peer_password
+  phoenixd_peer_password_limited:
+    file: ./secrets/phoenixd_peer_password_limited
 
 networks:
   lightning:
   evm:
+  e2e:

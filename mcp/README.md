@@ -52,11 +52,13 @@ MCP guidance on local server access and credential handling.
 Run `npm ci --ignore-scripts` and `npm test` in this directory with Node 24.
 The root CI job runs the same build and tests inside the pinned Node image.
 
-The 36 tests cover all twelve tools through MCP initialization, discovery and
+The 42 tests cover all twelve tools through MCP initialization, discovery and
 calls against a local Phoenixd HTTP test double. They check authentication,
 endpoint mapping, malformed input rejection, amount bounds, payment success,
 explicit failure, unknown outcomes, timeouts, missing payment records, pending
 and settled payments, fee units, redirect rejection and sensitive output removal.
+Six of these tests check the E2E receiver verification, including incorrect
+hashes, amounts, record types, pending receipts and authentication failures.
 
 Measured using Node's built-in coverage instrumentation on compiled code.
 
@@ -80,3 +82,20 @@ unverified. The temporary smoke stack is removed after checking.
 
 The MCP service was also started alongside the existing Compose wallet. The
 same stdio initialization, discovery and four read-only calls passed there.
+
+## Live payment tests
+
+The root `e2e` Compose profile starts a dedicated `phoenixd-peer` wallet and
+the `mcp-e2e` runner. See the root README for initialization and funding commands.
+The runner tests real stdio MCP payments and receiving invoices against two
+deployed Phoenixd nodes, then checks the sender and receiver records by hash.
+It uses the production image, the real MCP entry point and independent wallet
+secrets. The test runner mounts only the E2E scripts and API credentials.
+
+The peer is initialized locally with a persistent test-only wallet. Both
+wallets currently have zero spendable sats and no channels. Initialization
+passed against both deployed nodes. The payment test exited nonzero with the
+funding requirement. Live settlement remains pending testnet3 funding.
+
+Receipt fields and units were checked against the pinned Phoenixd release.
+[Phoenixd 0.9.3 serializers](https://github.com/ACINQ/phoenixd/blob/v0.9.3/src/commonMain/kotlin/fr/acinq/phoenixd/json/JsonSerializers.kt)
