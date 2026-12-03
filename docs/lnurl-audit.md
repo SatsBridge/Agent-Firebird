@@ -1,6 +1,6 @@
 # LNURL vault audit and verification — 2026-12-03
 
-Reference: `../satsbridge-mcp`, commit
+Reference: the LNURL vault implementation, commit
 `483fd9801fe38f62bb149851425a92b86b21730b`. Inspected the six
 `src/lnurl2evm` modules and their session, batch, Phoenixd and validator callers.
 The source checkout was left unchanged. Dependencies and coverage ran in

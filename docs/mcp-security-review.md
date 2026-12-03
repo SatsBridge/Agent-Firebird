@@ -92,7 +92,7 @@ Receipt fields and units were checked against the pinned Phoenixd release.
 ## Second review and reference comparison, 2026-12-03
 
 Scope: the complete MCP service (Phoenixd tools, vault tools, Ethereum test
-CLI), Compose, the secrets script and CI. Comparison: `../satsbridge-mcp` at
+CLI), Compose, the secrets script and CI. Comparison: the LNURL vault reference at
 commit `e3a799dee1827237871fc8703b270036d9e9f06c`, which is 12 commits after
 the commit that the [LNURL audit](lnurl-audit.md) used (`483fd98`).
 
@@ -204,3 +204,76 @@ tests. Firebird keeps its own client rules for all new tools.
   error after payment, so "unknown" is correct.
 - The [testing specification](testing.md) records the steps, pass criteria,
   costs and recovery procedure.
+
+## Policy engine decisions, 2026-12-03
+
+These decisions apply to the [policy engine plan](policy-engine-plan.md).
+The spending policy is not built yet. Until it is, the first finding of the
+first review (no spending limits, by request) stays true.
+
+| ID | Decision | Reason | Effect | Revisit |
+|---|---|---|---|---|
+| D1 | In stage 1, a PAG `ask` result becomes `deny`. The MCP server never asks the user for approval. | MCP elicitation is not built. A server that cannot ask must not turn "ask" into "allow". Upstream PAG does the same for a host that cannot ask (`finalizeForHost`). | A call that needs approval is refused with a code and a reason. No `ask_above_sat` value is set, because it would only act as a second, lower limit. The MCP client prompt (for example Claude Code `permissions.ask`) stays the only approval step. It is a user interface, not a boundary. The hard limits are the control. | Stage 2 adds elicitation for clients that declare the capability. For other clients, `ask` stays `deny`. |
+| D2 | The limits in `policygate.yaml` and `policygate.e2e.yaml` are small test values (plan section 5.3). | The stack runs on testnet3 and Sepolia only. Small values limit a loss from a mistake, and the tests can reach every limit. | The values are not reviewed for real funds. On a mainnet node, `observe` mode acts as `enforce` (invariant `observe_on_mainnet`). | A separate limit review before any mainnet use. |
+| D3 | The policy engine is a fork of PolicyApprovalGate: `SatsBridge/PolicyApprovalGate`, branch `firebird`, upstream `nobuo-miura/PolicyApprovalGate` (MIT). The image builds it from a pinned commit and checks the commit with `git rev-parse`, as for the Phoenixd fork. | Upstream gives no decision for MCP tools, and its "defer" would mean "allow" in a server (plan section 2). | Firebird maintains the MCP analyzer until upstream accepts it. | When upstream releases an MCP analyzer, change to the upstream commit. |
+| D4 | Paper mode has no separate limits. It uses the limits of the real ledger, in its own holds file. | A paper run must show the refusals that a real run would get. | Paper results predict real decisions. Paper spend does not use the real budget. | — |
+| D5 | Audit logs are kept indefinitely by default (`max_bytes: 0`, no rotation). | The log is the record of every spend decision and the input for `replay` and `backtest`. Upstream rotation deletes the oldest file. | The file grows by about 1–2 KB per recorded call. It is on the `vault_data` volume, so `docker compose down -v` deletes it (backlog B1). An operator can set rotation in the config; then the oldest file is deleted. | When the size becomes a problem: archive instead of delete. |
+
+## Hardening backlog
+
+Opened 2026-12-03. These items are not done. The [policy engine plan](policy-engine-plan.md)
+covers the spending policy (items M1 to M3). The [Helios verification plan](helios-verification-plan.md)
+covers item M4 and verified EVM state. The other items are Docker, host and
+general hardening. When you close an item, move it to a dated review section
+with its verification.
+
+Priority: **High** means that an agent on this host can go around a control
+or move funds that no limit covers. **Medium** means that a control is weaker
+than it should be. **Low** means defense in depth.
+
+### Host and access
+
+| ID | Priority | Finding | Proposed fix |
+|---|---|---|---|
+| H1 | High | The MCP client starts the server with `docker compose exec`, so the user that runs the agent must be in the `docker` group. Docker access is root access. A shell command from the agent can read every secret and volume, including `seed.dat`, and can call Phoenixd directly. No control inside the MCP server stops this. | Run the agent as a separate OS user. This user is not in the `docker` group and cannot read `secrets/`. Requires H2. |
+| H2 | High | The stdio transport is the reason why the agent needs Docker access (H1). It also starts one MCP process per session, so in-memory state is not shared between sessions. | Stage 0 of the [policy engine plan](policy-engine-plan.md#4-stage-0-http-transport): Streamable HTTP in the `mcp` service, published on `127.0.0.1` only, with a bearer token from a secret file, and Host and Origin checks. The agent then connects with the token only. One long-lived process serves all sessions. Stdio stays for development and the live E2E. |
+| H3 | High | Phoenixd publishes its API on `127.0.0.1:9740`, and the full-access password is in `secrets/phoenixd_password`. A host shell can pay with `curl` and go around every MCP check. | Do not publish port 9740 by default. Move the port to a debug override file or a Compose profile. Helios (8545) is read-only, but apply the same rule unless a host tool needs it. |
+| H4 | Medium | `secrets/` is `0700`, but its files are `0644`. The directory keeps out other users. It does not keep out an agent that runs as the same user. `secrets/eth_wallet_key` is a private key. | H1 fixes the access. Also keep `eth_wallet_key` out of the default stack: create it only for the `vault-test` profile and delete it after the test. |
+| H5 | Medium | Claude Code can read secret files with `Read`, `Grep` and `Glob`, and Bash can run any command. | In the project that uses this MCP: `permissions.deny` for `Read(<path>/secrets/**)` (Claude Code also applies it to `Grep` and `Glob`, best effort), `permissions.ask` for the spend tools, `permissions.allow` for the read tools. Turn on the Bash sandbox and deny the secrets directory and `/var/run/docker.sock`. |
+| H6 | Low | Nothing on the host examines the agent's shell commands. | Install PolicyApprovalGate (nobuo-miura, MIT) as a Claude Code PreToolUse hook: `sensitive_paths` for `secrets/`, deny rules for direct Phoenixd spend endpoints, `docker exec`/`run`/`cp` and `docker volume rm`, and `protected_paths` for `docker-compose.yml` and the policy file. It examines only shell and file tools, never MCP calls, and text rules can be avoided. It prevents mistakes. It is not a boundary. |
+
+### Container and network
+
+| ID | Priority | Finding | Proposed fix |
+|---|---|---|---|
+| C1 | Medium | The `lightning` and `evm` networks are not `internal`. The `mcp` container can open connections to any host. A compromised dependency can send the Phoenixd password out. | Put `mcp` only on internal networks. Give it the vault backend through an egress proxy with a host allowlist (the `SATSBRIDGE_URL` host only). Phoenixd and Helios still need the internet, so they keep their own egress network. |
+| C2 | Medium | All tools use the full-access Phoenixd password. A bug in a read tool can reach a spend endpoint. | Use a second client with the limited-access password for the read tools. First, list the endpoints that accept it in Phoenixd 0.9.3 `Api.kt`. |
+| C3 | Low | No resource limits. A loop in a tool or a large upstream response can use all memory or processes. | Set `pids_limit`, `mem_limit` and `cpus` on `mcp`, `phoenixd` and `helios`. Measure normal use first. |
+| C4 | Low | Phoenixd response bodies are read without a size limit (second review, finding 7, accepted). | Add a limit if Phoenixd ever runs on another host. No change while it is local. |
+
+### MCP service
+
+| ID | Priority | Finding | Proposed fix |
+|---|---|---|---|
+| M1 | High | The spend tools have no per-payment, session or daily limit, and no duplicate-payment check across sessions. | Stage 1 of the [policy engine plan](policy-engine-plan.md). |
+| M2 | Medium | `lnurl_auth` signs for any host, including hosts on the private Docker networks. | Host allowlist in stage 1 of the plan. Refuse IP literals, `localhost`, single-label names, `.local` and `.internal`. |
+| M3 | Medium | The vault can move any EVM value to any address. Only the 2-of-2 co-signer and the client prompt stop it. | Stage 2 of the plan: target allowlist, per-asset limits in base units, no raw calldata by default. |
+| M4 | High | `prepare_batch` accepts a call to the Safe itself. An agent can make the server sign `enableModule`, `swapOwner`, `setGuard`, `setFallbackHandler` or `changeThreshold`. With our owner key swapped, the service and another key control the Safe. The MCP does not read the Safe state on chain, so it does not see such a change. | Step 1 of the Helios plan denies the call. Check 5.1 of the same plan reads the Safe state through Helios before each `commit`. |
+
+### Backups
+
+| ID | Priority | Finding | Proposed fix |
+|---|---|---|---|
+| B1 | Medium | The audit logs, the Safe identity pin and the policy holds are on the `vault_data` volume. `docker compose down -v` deletes them, and there is no backup. Audit logs are kept indefinitely (D5), so their loss is a loss of records. | Document a backup of `vault_data` (and of the Phoenixd volume, which holds `seed.dat`). Deny `down -v` on the host (H6). Consider a bind mount on the host for `/data/policy`. |
+
+### Supply chain
+
+| ID | Priority | Finding | Proposed fix |
+|---|---|---|---|
+| S1 | Low | No operating-system vulnerability scan of the images (first review). | Run an image scanner on each digest change, by hand or in a scheduled job. Keep the per-push CI job cheap. |
+
+### Future script or trading engine
+
+| ID | Priority | Finding | Proposed fix |
+|---|---|---|---|
+| F1 | High, before it ships | A script engine runs code that the agent writes. No hook or static check can examine such code completely. | Stage 4 of the plan. Run scripts in a separate container with no secrets, no network (or only a read-only price feed), a read-only root, `cap_drop: [ALL]`, and limits on CPU time, memory and processes. Scripts output order intents as data. Only the MCP guard can sign or pay. |

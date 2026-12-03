@@ -5,7 +5,7 @@ Ethereum state without trust in an RPC provider.
 
 | Service | What it does | Network | Keys |
 |---|---|---|---|
-| `phoenixd` | Lightning wallet (ACINQ phoenixd 0.9.3). Signs LNURL-auth, pays and receives. | Bitcoin testnet3 | Seed in its volume |
+| `phoenixd` | Lightning wallet: phoenixd 0.9.3 built from the [SatsBridge fork](https://github.com/SatsBridge/phoenixd) (see [Phoenixd fork](#phoenixd-fork)). Signs LNURL-auth, pays and receives. | Bitcoin testnet3 | Seed in its volume |
 | `helios` | Ethereum light client (a16z Helios 0.12.1). Verifies execution data against the beacon chain and serves it as JSON-RPC. | Sepolia | None |
 | `mcp` | Phoenixd tools and optional LNURL vault tools over MCP stdio. | Lightning and EVM Docker networks | Phoenixd API password |
 
@@ -23,7 +23,7 @@ other directly. The MCP service joins both networks for vault operations. Both A
 ```bash
 cp .env.example .env
 scripts/init-secrets.sh            # makes ./secrets/ (never committed)
-docker compose up -d --build
+docker compose up -d --build       # first phoenixd build: about 15 minutes
 docker compose ps                  # phoenixd and helios become healthy, mcp stays running
 ```
 
@@ -212,6 +212,23 @@ The [audit log](docs/lnurl-audit.md#ethereum-client-verification) records local
 unit coverage and live read-only checks. Tests sign transactions against a
 local RPC fixture; they do not spend testnet funds in CI.
 
+## Phoenixd fork
+
+The `phoenixd` service is built from branch `firebird` of
+[SatsBridge/phoenixd](https://github.com/SatsBridge/phoenixd), a fork of
+[ACINQ/phoenixd](https://github.com/ACINQ/phoenixd) (Apache-2.0). The fork is
+for LNURL features and small Firebird changes. At this time it is upstream
+`v0.9.3` plus a notes file (`FIREBIRD.md`), with no code changes.
+
+- `phoenixd/Dockerfile` follows the upstream Dockerfile. It builds one commit,
+  set in `PHOENIXD_COMMIT`. To use a new fork commit, change that value and
+  run `docker compose build phoenixd`.
+- The image has the same user (uid 1000), paths and entrypoint as
+  `acinq/phoenixd:0.9.3`. A data volume made by the stock image works.
+- `getinfo` shows `0.9.3-<commit>`. The commit is the fork commit.
+- The e2e counterparty (`phoenixd-peer`) stays on the stock image.
+- Rules for fork changes are in `FIREBIRD.md` in the fork.
+
 ## Security notes
 
 - **Secrets** are files in `./secrets/` (directory `0700`), mounted as compose
@@ -220,7 +237,9 @@ local RPC fixture; they do not spend testnet funds in CI.
   as different users.
 - **Containers** have a read-only root filesystem, no Linux capabilities and
   `no-new-privileges`. Images are pinned by digest, and the Helios binary is
-  checked against its release SHA-256.
+  checked against its release SHA-256. The phoenixd build fetches one pinned
+  fork commit and checks its hash; Gradle checks its own distribution
+  SHA-256.
 - **Helios trust root** is the checkpoint. On testnet the stack takes it from
   `HELIOS_FALLBACK` (a checkpoint sync API). For any other use, set
   `HELIOS_CHECKPOINT` to a finalized block root that you checked yourself.
@@ -267,3 +286,14 @@ offers, Lightning addresses, on-chain sends, fee bumps, incoming history,
 description hashes and lookup by payment ID. The code is a separate
 implementation with input checks, outcome handling and redaction. Firebird
 does not copy its source code.
+
+The `phoenixd` service is built from
+[SatsBridge/phoenixd](https://github.com/SatsBridge/phoenixd), a fork of
+[phoenixd](https://github.com/ACINQ/phoenixd) by ACINQ, Apache-2.0 license.
+The fork keeps the upstream code and license. Firebird changes are separate
+commits on the `firebird` branch. `phoenixd/Dockerfile` follows the upstream
+`.docker/Dockerfile`.
+
+The `helios` service runs [Helios](https://github.com/a16z/helios) by a16z,
+MIT license. The image uses the official release binary without changes and
+checks it against its published SHA-256.

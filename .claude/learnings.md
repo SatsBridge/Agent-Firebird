@@ -15,7 +15,7 @@
 - actionlint parses a comment that starts with `# shellcheck` in a `run:`
   block as a ShellCheck directive.
 
-## 2026-12-03 — Second review against satsbridge-mcp e3a799d
+## 2026-12-03 — Second LNURL vault review at e3a799d
 - Compare against the reference's current HEAD, not the audited commit:
   12 later commits held the instance-name fix (`sepolia` = testnet3).
 - phoenixd 0.9.3 `GET /payments/incoming/{hash}`: unknown hash is 404
@@ -37,3 +37,35 @@
   spend endpoints with the smallest amount and one call, not two variants.
 - First `paylnaddress` from a container can fail once (resolution); later
   calls pass. Treat as unknown, reconcile with list_outgoing, then rerun.
+
+## 2026-12-03 — Policy engine design
+- "Embed PAG" = port the PAG model to TypeScript. The PAG binary gives no
+  decision for MCP tools, and an MCP server must treat "no decision" as deny.
+- Do not copy the reference's restore exclusion list: Firebird's agent causes
+  `splice_out` (`pay_on_chain`) and `splice_cpfp` (`bump_fee`). Count them.
+- Cross-process budget: keep settled holds for 24 h in the hold file. A history
+  read before the lock can miss a payment that settles in between.
+- Docs in this repo say "the LNURL vault reference", not the project name.
+- MCP uses Helios only in `get_vault_balance` (finalized `eth_getBalance`).
+  `deployed`, receipts and the on-chain Safe state come from the backend or are
+  not read. The `eth-wallet` CLI already reads code, owners, threshold and
+  receipts through Helios, so these calls work against Helios 0.12.1.
+- Decision: "embed PAG" means the real PAG binary in the `mcp` image, as a fork
+  (`SatsBridge/PolicyApprovalGate`, branch `firebird`, fetched at a pinned commit, as `phoenixd/Dockerfile` does)
+  with an MCP analyzer. Upstream cannot do it: no MCP tools, defer = allow, RE2
+  has no lookahead (no allowlists), no explicit allow, observe writes nothing.
+- Found: `prepare_batch` accepts `to` = the Safe itself (enableModule, swapOwner).
+  Backlog M4 (High).
+
+## 2026-12-03 — phoenixd fork (SatsBridge/phoenixd, branch firebird)
+- phoenixd version = `<project.version>-<git sha7>`, read by Gradle from
+  `git rev-parse HEAD`. Keep `.git` in the build stage. `getinfo` then shows
+  the fork commit, so no extra version marker is needed.
+- Fetch a pinned commit with `git fetch --depth 1 origin <sha>` (GitHub allows
+  it) and check `git rev-parse HEAD`. Gradle wrapper checks its own SHA-256.
+- First Kotlin/Native build: 14.5 min on 4 cores. Cache mounts for
+  `/root/.gradle` and `/root/.konan` make rebuilds fast.
+- hadolint fails on `info` level by default: DL3066 for `USER phoenix`. Use
+  the numeric `USER 1000:1000`.
+- `gh repo clone` gives an HTTPS remote, and push fails (no helper). This host
+  uses SSH: `git remote set-url origin git@github.com:<org>/<repo>.git`.

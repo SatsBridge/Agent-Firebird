@@ -1,7 +1,8 @@
 # Agent-Firebird: testnet stack.
 #
-# phoenixd  - Lightning wallet on Bitcoin testnet3. Signs LNURL-auth, pays,
-#             receives. Holds the seed.
+# phoenixd  - Lightning wallet on Bitcoin testnet3, built from the SatsBridge
+#             fork of ACINQ/phoenixd. Signs LNURL-auth, pays, receives.
+#             Holds the seed.
 # helios    - Ethereum light client on Sepolia. Verifies execution data
 #             against the beacon chain. Holds no keys.
 #
@@ -43,8 +44,12 @@ services:
       - evm
 
   phoenixd:
-    # acinq/phoenixd:0.9.3 (multi-arch index)
-    image: acinq/phoenixd@sha256:f5cbe046104b430052438668b2383416fe1df3c1d808fea1eb76dc139144a32b
+    # Built from the SatsBridge fork (phoenixd/Dockerfile pins the commit).
+    # Same user, paths and API as acinq/phoenixd:0.9.3, so the data volume
+    # of the stock image works. The first build takes about 15 minutes.
+    build:
+      context: ./phoenixd
+    image: agent-firebird-phoenixd:0.9.3-firebird
     restart: unless-stopped
     # The image entrypoint already adds --agree-to-terms-of-service and
     # --http-bind-ip 0.0.0.0. The passwords are read from secret files, so
@@ -142,7 +147,8 @@ services:
 
   phoenixd-peer:
     profiles: [e2e]
-    # acinq/phoenixd:0.9.3 (multi-arch index)
+    # The counterparty stays on the stock release: acinq/phoenixd:0.9.3
+    # (multi-arch index).
     image: acinq/phoenixd@sha256:f5cbe046104b430052438668b2383416fe1df3c1d808fea1eb76dc139144a32b
     restart: unless-stopped
     command:
