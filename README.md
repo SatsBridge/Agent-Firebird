@@ -36,11 +36,10 @@ HELIOS_EXECUTION_RPC=https://your-provider/key scripts/init-secrets.sh
 
 ## Phoenixd MCP
 
-The MCP service reuses the Phoenixd client from `../satsbridge-mcp`.
-It provides node information, balance, receiving invoices and addresses,
-fee estimates, invoice decoding, invoice payments, outgoing payment history
-and LNURL-auth. Payments and signing execute directly. Anyone able to launch
-an MCP session has authority to spend the wallet balance and sign challenges.
+The MCP service provides node information, balance, receiving invoices and
+addresses, fee estimates, invoice decoding, invoice payments, outgoing payment
+history and LNURL-auth. Payments and signing execute directly. Anyone able to
+launch an MCP session has authority to spend the wallet balance and sign challenges.
 
 Start the stack, then configure a local MCP client with this stdio command.
 Use the absolute repository path for `--project-directory`.
@@ -62,7 +61,9 @@ Use the absolute repository path for `--project-directory`.
 Each connection starts its own MCP process inside the running container.
 The service reads the existing Phoenixd password from a mounted secret and
 connects to `http://phoenixd:9740`. The MCP transport uses stdio. See
-[`mcp/README.md`](mcp/README.md) for the security review and test coverage.
+[`mcp/README.md`](mcp/README.md) for usage and testing, and the
+[security and verification log](docs/mcp-security-review.md) for review results
+and test coverage.
 
 ## Check
 

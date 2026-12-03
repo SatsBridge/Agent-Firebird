@@ -1,8 +1,5 @@
 import { z } from "zod";
 
-// Adapted from SatsBridge/satsbridge-mcp src/phoenixd/client.ts.
-// Source revision 483fd9801fe38f62bb149851425a92b86b21730b.
-
 const balanceSchema = z.object({
   balanceSat: z.number(),
   feeCreditSat: z.number(),
