@@ -1,0 +1,24 @@
+# Agent-Firebird
+
+Use case: building software. A testnet stack (phoenixd + Helios) for an
+agent that pays over Lightning and verifies Ethereum state.
+Evolving via .claude/learnings.md → .claude/rules/.
+
+## Layout
+- `docker-compose.yml`: phoenixd (testnet3) and helios (Sepolia).
+- `helios/`: image built from the pinned Helios release binary.
+- `scripts/init-secrets.sh`: makes `./secrets/` (git-ignored).
+- `.github/workflows/lint.yml`: the only CI job. Keep it cheap.
+
+## Before you push
+Run the same checks as CI: gitleaks, yamllint, actionlint, shellcheck,
+hadolint, `docker compose --env-file .env.example config --quiet`.
+
+## Subagents
+`.claude/agents/` holds subagents from 0xfurai/claude-code-subagents
+(MIT, commit 6b76c35, license in `LICENSE.claude-code-subagents`):
+bash, docker, github-actions, nodejs, owasp-top10, rust, typescript.
+
+## Related
+Design background: `../deliverables/satsbridge-phoenixd-lightclient-review.md`
+(in the parent workspace, not in this repository).
