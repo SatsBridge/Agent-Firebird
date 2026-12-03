@@ -5,7 +5,7 @@
 # helios    - Ethereum light client on Sepolia. Verifies execution data
 #             against the beacon chain. Holds no keys.
 #
-# mcp       - Idle placeholder for the future MCP server.
+# mcp       - Phoenixd tools over MCP stdio.
 #
 # The wallet and light client are on separate networks. Both APIs are
 # published on loopback only.
@@ -13,18 +13,24 @@ name: agent-firebird
 
 services:
   mcp:
-    # debian:trixie-slim (same base as Helios)
-    image: debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
-    command: ["sleep", "infinity"]
+    build:
+      context: ./mcp
+    image: agent-firebird-mcp:0.1.0
+    stdin_open: true
     init: true
     restart: unless-stopped
-    user: "65534:65534"
+    depends_on:
+      phoenixd:
+        condition: service_healthy
+    secrets:
+      - phoenixd_password
     read_only: true
     cap_drop:
       - ALL
     security_opt:
       - no-new-privileges:true
-    network_mode: none
+    networks:
+      - lightning
 
   phoenixd:
     # acinq/phoenixd:0.9.3 (multi-arch index)

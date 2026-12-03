@@ -7,7 +7,7 @@ Ethereum state without trust in an RPC provider.
 |---|---|---|---|
 | `phoenixd` | Lightning wallet (ACINQ phoenixd 0.9.3). Signs LNURL-auth, pays and receives. | Bitcoin testnet3 | Seed in its volume |
 | `helios` | Ethereum light client (a16z Helios 0.12.1). Verifies execution data against the beacon chain and serves it as JSON-RPC. | Sepolia | None |
-| `mcp` | Idle placeholder for the future MCP server. | None | None |
+| `mcp` | Phoenixd wallet tools over MCP stdio. | Lightning Docker network | Phoenixd API password |
 
 The wallet and light client are on separate Docker networks, so neither can reach the
 other. Both APIs are published on `127.0.0.1` only.
@@ -23,7 +23,7 @@ other. Both APIs are published on `127.0.0.1` only.
 ```bash
 cp .env.example .env
 scripts/init-secrets.sh            # makes ./secrets/ (never committed)
-docker compose up -d
+docker compose up -d --build
 docker compose ps                  # phoenixd and helios become healthy, mcp stays running
 ```
 
@@ -33,6 +33,36 @@ before the first run:
 ```bash
 HELIOS_EXECUTION_RPC=https://your-provider/key scripts/init-secrets.sh
 ```
+
+## Phoenixd MCP
+
+The MCP service reuses the Phoenixd client from `../satsbridge-mcp`.
+It provides node information, balance, receiving invoices and addresses,
+fee estimates, invoice decoding, invoice payments, outgoing payment history
+and LNURL-auth. Payments and signing execute directly. Anyone able to launch
+an MCP session has authority to spend the wallet balance and sign challenges.
+
+Start the stack, then configure a local MCP client with this stdio command.
+Use the absolute repository path for `--project-directory`.
+
+```json
+{
+  "mcpServers": {
+    "firebird": {
+      "command": "docker",
+      "args": [
+        "compose", "--project-directory", "/path/to/Agent-Firebird",
+        "exec", "-T", "mcp", "node", "dist/index.js"
+      ]
+    }
+  }
+}
+```
+
+Each connection starts its own MCP process inside the running container.
+The service reads the existing Phoenixd password from a mounted secret and
+connects to `http://phoenixd:9740`. The MCP transport uses stdio. See
+[`mcp/README.md`](mcp/README.md) for the security review and test coverage.
 
 ## Check
 
@@ -78,4 +108,5 @@ curl -s -H 'content-type: application/json' \
 `.github/workflows/lint.yml` runs one job of about one minute: gitleaks,
 yamllint, actionlint, ShellCheck, hadolint and `docker compose config`. It
 uses only pinned release binaries and `actions/checkout`. It needs no paid
-service and no token.
+service and no token. The same job builds the MCP code in its pinned Node
+image and runs its tests with coverage.

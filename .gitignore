@@ -5,6 +5,8 @@
 /data
 *.log
 /.remember
+node_modules/
+dist/
 # Local-only working documents. Never committed.
 /PLAN.md
 /PROMPT.md

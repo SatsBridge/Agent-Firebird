@@ -83,3 +83,10 @@ jobs:
           set -euo pipefail
           HELIOS_EXECUTION_RPC=https://ci.invalid scripts/init-secrets.sh
           docker compose --env-file .env.example config --quiet
+
+      - name: MCP build and tests
+        run: |
+          docker build --target build -t firebird-mcp-test ./mcp
+          docker run --rm --network none \
+            -v "${{ github.workspace }}/mcp/tests:/app/tests:ro" \
+            firebird-mcp-test npm test
