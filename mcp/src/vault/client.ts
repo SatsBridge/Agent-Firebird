@@ -1,0 +1,244 @@
+import { appendFile, link, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { dirname } from "node:path";
+import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
+import { z } from "zod";
+import { bech32 } from "bech32";
+import { createPublicClient, http } from "viem";
+import { sepolia } from "viem/chains";
+import { PhoenixdClient, PaymentFailedError } from "../phoenixd/client.js";
+import { ownUrl, serviceUrl, VaultError } from "./lnurl.js";
+import { VaultSession, type Snapshot } from "./session.js";
+import { address, hash, prepareSchema, same, uint, validatePrepared, wireCall, type Prepared, type WireCall } from "./security.js";
+
+export type VaultOptions = {
+  base: string;
+  rpc: string;
+  dataDir: string;
+  expectedSafe?: string;
+  maxFeeSat: number;
+  timeoutMs?: number;
+  loginTimeoutMs?: number;
+};
+type Batch = {
+  response: Prepared; session: Snapshot; calls: WireCall[]; paymentHash: string;
+  feeSat: number; expiresAt: number; attempted: boolean; paid: boolean;
+  result?: unknown; inFlight?: Promise<unknown> | undefined;
+};
+const receiptSchema = z.object({ receiptType: z.literal("userOp"), receipt: z.object({
+  userOpHash: hash, success: z.boolean(), actualGasUsed: uint, actualGasCost: uint,
+  receipt: z.object({ transactionHash: hash, blockNumber: uint }),
+}) });
+
+// Phoenixd reports the invoice lifetime, so compute the absolute deadline from BOLT11.
+export function invoiceDeadline(invoice: string): number {
+  const { prefix, words } = bech32.decode(invoice, 16384);
+  if (!/^lntb[0-9]*[munp]?$/.test(prefix) || words.length < 111) throw new VaultError("Invalid testnet fee invoice.");
+  const number = (values: number[]) => values.reduce((value, word) => value * 32 + word, 0);
+  const timestamp = number(words.slice(0, 7));
+  let expiry = 3600;
+  let found = false;
+  let offset = 7;
+  const end = words.length - 104;
+  while (offset < end) {
+    if (offset + 3 > end) throw new VaultError("Truncated fee invoice.");
+    const tag = words[offset]!;
+    const length = number(words.slice(offset + 1, offset + 3));
+    offset += 3;
+    if (offset + length > end) throw new VaultError("Truncated fee invoice.");
+    if (tag === 6) {
+      if (found || length === 0 || length > 10) throw new VaultError("Invalid fee invoice expiry.");
+      expiry = number(words.slice(offset, offset + length));
+      found = true;
+    }
+    offset += length;
+  }
+  const deadline = (timestamp + expiry) * 1000;
+  if (!Number.isSafeInteger(deadline) || timestamp * 1000 > Date.now() + 60_000 || deadline <= Date.now() + 5000) throw new VaultError("Fee invoice expired or has an invalid timestamp.");
+  return deadline;
+}
+
+export class VaultClient {
+  readonly session: VaultSession;
+  // shortcut: batches and commit locks are per process; add durable recovery for unattended restarts.
+  private readonly batches = new Map<string, Batch>();
+  constructor(private readonly phoenixd: PhoenixdClient, private readonly options: VaultOptions) {
+    serviceUrl(options.base);
+    serviceUrl(options.rpc);
+    if (options.expectedSafe) address.parse(options.expectedSafe);
+    if (!Number.isSafeInteger(options.maxFeeSat) || options.maxFeeSat <= 0 || options.maxFeeSat > Math.floor(Number.MAX_SAFE_INTEGER / 1000)) throw new VaultError("Invalid vault fee ceiling.");
+    this.session = new VaultSession({ base: options.base,
+      sign: lnurl => phoenixd.lnurlAuth(lnurl), audit: event => this.audit(event),
+      pin: (safe, ownerKey) => this.pin(safe, ownerKey),
+      ...(options.loginTimeoutMs === undefined ? {} : { timeoutMs: options.loginTimeoutMs }),
+    });
+  }
+  close(): void { this.session.close(); }
+  private async audit(event: Record<string, unknown>): Promise<void> {
+    await mkdir(this.options.dataDir, { recursive: true, mode: 0o700 });
+    await appendFile(`${this.options.dataDir}/audit.jsonl`, `${JSON.stringify({ at: new Date().toISOString(), ...event })}\n`, { mode: 0o600, flush: true });
+  }
+  private async outcome(event: Record<string, unknown>): Promise<void> {
+    await this.audit(event).catch(() => console.error("Vault audit outcome could not be written. Reconcile payment and receipts."));
+  }
+  private async pin(safe: string, ownerKey: string): Promise<void> {
+    if (this.options.expectedSafe) {
+      if (!same(safe, this.options.expectedSafe)) throw new VaultError("Configured Safe address mismatch.");
+      return;
+    }
+    const file = `${this.options.dataDir}/safe.json`;
+    const observation = { origin: new URL(this.options.base).origin, chainId: 11155111, safe, ownerKey };
+    await mkdir(dirname(file), { recursive: true, mode: 0o700 });
+    const temporary = `${file}.${randomUUID()}.tmp`;
+    try {
+      await writeFile(temporary, JSON.stringify(observation), { mode: 0o600, flag: "wx", flush: true });
+      try { await link(temporary, file); } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      }
+    } finally { await rm(temporary, { force: true }); }
+    const pinned = z.object({ origin: z.string(), chainId: z.literal(11155111), safe: address, ownerKey: z.string() }).parse(JSON.parse(await readFile(file, "utf8")));
+    if (pinned.origin !== observation.origin || !same(pinned.safe, safe) || !same(pinned.ownerKey, ownerKey)) throw new VaultError("Stored Safe or owner pin mismatch.");
+  }
+  private async request(url: string, init: RequestInit = {}): Promise<unknown> {
+    ownUrl(url, this.options.base);
+    const response = await fetch(url, { ...init, redirect: "error", signal: AbortSignal.timeout(this.options.timeoutMs ?? 15_000),
+      headers: { ...init.headers, ...(this.session.token ? { authorization: `Bearer ${this.session.token}` } : {}) } });
+    if (!response.ok) { await response.body?.cancel(); throw new VaultError("Vault HTTP request failed."); }
+    // Bound a hostile response even if Content-Length is absent or dishonest.
+    let body = "";
+    const decoder = new TextDecoder("utf-8", { fatal: true });
+    if (!response.body) throw new VaultError("Empty vault response.");
+    for await (const chunk of response.body) {
+      body += decoder.decode(chunk, { stream: true });
+      if (body.length > 1_048_576) throw new VaultError("Vault response too large.");
+    }
+    body += decoder.decode();
+    return JSON.parse(body) as unknown;
+  }
+  async status() {
+    const session = await this.session.login();
+    return { address: session.address, chainId: 11155111, deployed: session.deployed };
+  }
+  async balance() {
+    const session = await this.session.login();
+    const client = createPublicClient({ chain: sepolia, transport: http(this.options.rpc, { timeout: this.options.timeoutMs ?? 15_000, retryCount: 0 }) });
+    if (await client.getChainId() !== sepolia.id) throw new VaultError("Ethereum RPC chain mismatch.");
+    return { address: session.address, chainId: sepolia.id,
+      balanceWei: (await client.getBalance({ address: address.parse(session.address), blockTag: "finalized" })).toString() };
+  }
+  async prepare(calls: WireCall[]) {
+    const checked = z.array(wireCall).min(1).max(20).parse(calls);
+    // Bound retained state without ever evicting an attempted payment.
+    for (const [key, batch] of this.batches) if (!batch.attempted && !batch.inFlight && batch.expiresAt < Date.now()) this.batches.delete(key);
+    if (this.batches.size >= 128) throw new VaultError("Prepared batch capacity reached. Reconcile outstanding operations or restart after review.");
+    const session = await this.session.login();
+    const response = prepareSchema.parse(await this.request(session.prepareUrl, {
+      method: "POST", body: new URLSearchParams({ calls: JSON.stringify(checked) }),
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+    }));
+    validatePrepared(response, session.safe, session.address, checked, this.options.base);
+    const [invoice, node] = await Promise.all([this.phoenixd.decodeInvoice(response.feeInvoiceLn), this.phoenixd.getInfo()]);
+    if (node.chain !== "testnet3" || invoice.chain !== node.chain || !Number.isSafeInteger(invoice.amount) || invoice.amount! <= 0
+      || invoice.amount! % 1000 !== 0 || invoice.amount! > this.options.maxFeeSat * 1000 || response.serviceFeeMsat > invoice.amount!
+      || !same(invoice.description ?? "", `service fee for ${response.userOpHash}`)
+      || !/^[0-9a-f]{64}$/i.test(invoice.paymentHash)) throw new VaultError("Fee invoice chain, amount, description or hash rejected.");
+    if (invoice.expirySeconds !== undefined && invoice.expirySeconds !== null
+      && (!Number.isSafeInteger(invoice.expirySeconds) || invoice.expirySeconds <= 0)) throw new VaultError("Fee invoice expired.");
+    const key = response.accAbstOpK1.replace(/^0x/, "").toLowerCase();
+    if (this.batches.has(key)) throw new VaultError("Operation already prepared. Use its existing commit identifier.");
+    const expiresAt = Math.min(invoiceDeadline(response.feeInvoiceLn), Date.now() + 300_000) - 5000;
+    const batch: Batch = { response, session, calls: checked, paymentHash: invoice.paymentHash,
+      expiresAt, feeSat: Math.ceil(invoice.amount! / 1000), attempted: false, paid: false };
+    this.batches.set(key, batch);
+    this.session.token = response.authToken;
+    return { accAbstOpK1: key, userOpHash: response.userOpHash, address: session.address, calls: checked,
+      feeSat: batch.feeSat, expiresAt: new Date(expiresAt).toISOString(),
+      next: "Call commit with accAbstOpK1 to sign and pay. Routing fees are additional; an EVM revert still spends the fee." };
+  }
+  async receipts() {
+    const session = await this.session.login();
+    const url = new URL(session.receiptsUrl);
+    url.searchParams.set("rescan", "no");
+    const response = z.object({ receiptsWithEventLog: z.array(z.unknown()), authToken: z.string().min(1).max(16384) }).parse(await this.request(url.href));
+    this.session.token = response.authToken;
+    return response.receiptsWithEventLog.flatMap(raw => {
+      const parsed = receiptSchema.safeParse(raw);
+      if (!parsed.success) {
+        // An unreadable UserOperation must never be reported as simply absent.
+        if (typeof raw === "object" && raw !== null && "receiptType" in raw && raw.receiptType === "userOp") throw new VaultError("Unreadable vault receipt.");
+        return [];
+      }
+      const receipt = parsed.data.receipt;
+      return [{ userOpHash: receipt.userOpHash, success: receipt.success, actualGasUsed: receipt.actualGasUsed.toString(),
+        actualGasCostWei: receipt.actualGasCost.toString(), transactionHash: receipt.receipt.transactionHash, blockNumber: receipt.receipt.blockNumber.toString() }];
+    });
+  }
+  async commit(k1: string, waitMs = 30_000): Promise<unknown> {
+    const batch = this.batches.get(k1.replace(/^0x/, "").toLowerCase());
+    if (!batch) throw new VaultError("Unknown prepared operation. After a restart, reconcile audit.jsonl, get_outgoing_by_hash and get_receipts before preparing again.");
+    if (batch.result) return batch.result;
+    batch.inFlight ??= this.runCommit(batch, waitMs).finally(() => { batch.inFlight = undefined; });
+    return batch.inFlight;
+  }
+  private async runCommit(batch: Batch, waitMs: number): Promise<unknown> {
+    const { response } = batch;
+    validatePrepared(response, batch.session.safe, batch.session.address, batch.calls, this.options.base);
+    const base = { accAbstOpK1: response.accAbstOpK1, userOpHash: response.userOpHash, paymentHash: batch.paymentHash };
+    if (!batch.paid) {
+      const status = await this.phoenixd.getOutgoingByHash(batch.paymentHash);
+      if (status.status === "succeeded") batch.paid = true;
+      else if (status.status === "pending" || (batch.attempted && status.status === "none")) {
+        return { ...base, status: "payment_unknown", next: "Reconcile get_outgoing_by_hash; no new payment was sent." };
+      } else {
+        if (Date.now() >= batch.expiresAt) throw new VaultError("Prepared operation expired. Reconcile before preparing again.");
+        await this.audit({ ...base, type: "commit.intent", feeSat: batch.feeSat });
+        // Sign afresh before every definite unpaid attempt; a restarted backend may have forgotten it.
+        await this.phoenixd.lnurlAuth(response.signAccAbstOpK1Lnurl);
+        await this.audit({ ...base, type: "commit.payment_intent" });
+        batch.attempted = true;
+        try {
+          const sent = await this.phoenixd.payInvoice(response.feeInvoiceLn);
+          if (!same(sent.paymentHash, batch.paymentHash) || sent.recipientAmountSat !== batch.feeSat) throw new VaultError("Payment response mismatch.");
+          batch.paid = true;
+        } catch (error) {
+          const after = await this.phoenixd.getOutgoingByHash(batch.paymentHash).catch(() => undefined);
+          if (after?.status === "succeeded") batch.paid = true;
+          else if (after?.status === "failed" || (after?.status === "none" && error instanceof PaymentFailedError)) {
+            await this.outcome({ ...base, type: "commit.payment_failed" });
+            // A definite failure permits a later explicit retry; unknown outcomes never do.
+            batch.attempted = false;
+            return { ...base, status: "payment_failed", next: "Payment failed. Retry commit before expiry after reviewing the payment record." };
+          } else {
+            await this.outcome({ ...base, type: "commit.payment_unknown" });
+            return { ...base, status: "payment_unknown", next: "Reconcile get_outgoing_by_hash; funds may have left." };
+          }
+        }
+        await this.outcome({ ...base, type: "commit.paid" });
+      }
+    }
+    const deadline = Date.now() + waitMs;
+    do {
+      try {
+        const receipt = (await this.receipts()).find(receipt => same(receipt.userOpHash, response.userOpHash));
+        if (receipt) {
+          batch.result = { ...base, status: "committed", ...receipt };
+          if (receipt.success && this.session.current) this.session.current.deployed = true;
+          await this.outcome({ ...base, type: "commit.receipt", receipt });
+          return batch.result;
+        }
+      } catch { /* A failed lookup cannot undo a payment or prove an EVM failure. */ }
+      if (Date.now() >= deadline) break;
+      await delay(Math.min(1000, deadline - Date.now()));
+    } while (Date.now() <= deadline);
+    return { ...base, status: "pending", next: "Fee paid; EVM result unknown. Call commit or get_receipts again. Do not prepare a replacement blindly." };
+  }
+}
+
+export function vaultFromEnv(phoenixd: PhoenixdClient): VaultClient | undefined {
+  if (!process.env.SATSBRIDGE_URL?.trim()) return undefined;
+  return new VaultClient(phoenixd, {
+    base: process.env.SATSBRIDGE_URL, rpc: process.env.EVM_RPC_URL || "http://helios:8545",
+    dataDir: process.env.VAULT_DATA_DIR || "/data/vault", maxFeeSat: Number(process.env.VAULT_MAX_FEE_SAT || 5000),
+    ...(process.env.SATSBRIDGE_SAFE_ADDRESS ? { expectedSafe: process.env.SATSBRIDGE_SAFE_ADDRESS } : {}),
+  });
+}

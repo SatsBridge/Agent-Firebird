@@ -6,10 +6,14 @@ import {
   PhoenixdClient,
 } from "./phoenixd/client.js";
 
+import { VaultClient } from "./vault/client.js";
+import { authUrl, VaultError } from "./vault/lnurl.js";
+import { challenge, wireCall } from "./vault/security.js";
+
 const sats = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const invoice = z.string().min(1).max(16_384);
 
-export function createServer(client: PhoenixdClient): McpServer {
+export function createServer(client: PhoenixdClient, vault?: VaultClient): McpServer {
   const server = new McpServer({ name: "firebird-phoenixd", version: "0.1.0" });
 
   function tool<T extends z.ZodRawShape>(
@@ -37,7 +41,9 @@ export function createServer(client: PhoenixdClient): McpServer {
           ? "Payment outcome unknown. Check get_outgoing_by_hash before taking further action. Funds may have left."
           : error instanceof PaymentFailedError
             ? "Phoenixd reported a payment failure. Check get_outgoing_by_hash for its current status."
-            : "Phoenixd request failed. Check node connectivity and input.";
+            : error instanceof VaultError
+              ? error.message
+              : "Request failed. Check service connectivity and input.";
         return { isError: true, content: [{ type: "text", text: message }] };
       }
     });
@@ -77,6 +83,18 @@ export function createServer(client: PhoenixdClient): McpServer {
   }, true, (args) => client.listOutgoing(args));
   tool("lnurl_auth", "Sign an LNURL-auth challenge and send it to the callback. This grants signing authority to the caller.", {
     lnurl: z.string().min(1).max(4096),
-  }, false, ({ lnurl }) => client.lnurlAuth(lnurl));
+  }, false, ({ lnurl }) => { authUrl(lnurl); return client.lnurlAuth(lnurl); });
+  if (vault) {
+    tool("vault_status", "Log in through LNURL-auth and return the validated Sepolia Safe address. May request a login signature.", {}, false, () => vault.status());
+    tool("get_vault_balance", "Read the vault's native ETH balance at the finalized block. May log in first.", {}, false, () => vault.balance());
+    tool("prepare_batch", "Prepare 1–20 EVM CALLs from the vault. Verify calldata, Safe and EntryPoint hashes, deployment and fee invoice. Signs only login; does not pay or sign the operation. Values are decimal wei strings.", {
+      calls: z.array(wireCall).min(1).max(20),
+    }, false, ({ calls }) => vault.prepare(calls));
+    tool("commit", "Sign and pay a previously verified batch. Spends Lightning funds. An unknown payment or EVM result must be reconciled before preparing a replacement. Idempotent within this MCP process.", {
+      accAbstOpK1: challenge, waitMs: z.number().int().min(0).max(60_000).default(30_000),
+    }, false, ({ accAbstOpK1, waitMs }) => vault.commit(accAbstOpK1, waitMs));
+    tool("get_receipts", "Read cached vault UserOperation receipts without a chain rescan. May log in first. Receipts are backend reports, not independently verified chain proofs.", {}, false, () => vault.receipts());
+    server.server.onclose = () => vault.close();
+  }
   return server;
 }

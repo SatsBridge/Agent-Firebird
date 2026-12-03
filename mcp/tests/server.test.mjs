@@ -1,3 +1,4 @@
+import { bech32 } from "bech32";
 import { test, after, before } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
@@ -6,6 +7,7 @@ import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { createServer as createMcpServer } from "../dist/server.js";
 import { PhoenixdClient } from "../dist/phoenixd/client.js";
 
+const lnurl = bech32.encode("lnurl", bech32.toWords(Buffer.from(`https://example.com/login?tag=login&k1=${"ab".repeat(32)}`)), 4096);
 const hash = "ab".repeat(32);
 let backend, transport, handle, id = 0, calls = [], response = {}, status = 200;
 const pending = new Map();
@@ -68,7 +70,7 @@ const cases = [
     type: "outgoing_payment", isPaid: false, sent: 0, fees: 0,
   }],
   ["list_outgoing", {}, "/payments/outgoing?all=false&limit=20", []],
-  ["lnurl_auth", { lnurl: "lnurl1test" }, "/lnurlauth", "ok"],
+  ["lnurl_auth", { lnurl }, "/lnurlauth", "ok"],
 ];
 
 test("tools/list exposes the twelve intended wallet tools", async () => {

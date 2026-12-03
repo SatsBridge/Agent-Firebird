@@ -19,5 +19,6 @@ ENV NODE_ENV=production
 COPY --from=deps /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
 COPY package.json ./
+RUN mkdir /data && chown 1000:1000 /data
 USER 1000:1000
 CMD ["node", "dist/index.js"]

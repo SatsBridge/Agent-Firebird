@@ -7,10 +7,10 @@ Ethereum state without trust in an RPC provider.
 |---|---|---|---|
 | `phoenixd` | Lightning wallet (ACINQ phoenixd 0.9.3). Signs LNURL-auth, pays and receives. | Bitcoin testnet3 | Seed in its volume |
 | `helios` | Ethereum light client (a16z Helios 0.12.1). Verifies execution data against the beacon chain and serves it as JSON-RPC. | Sepolia | None |
-| `mcp` | Phoenixd wallet tools over MCP stdio. | Lightning Docker network | Phoenixd API password |
+| `mcp` | Phoenixd tools and optional LNURL vault tools over MCP stdio. | Lightning and EVM Docker networks | Phoenixd API password |
 
 The wallet and light client are on separate Docker networks, so neither can reach the
-other. Both APIs are published on `127.0.0.1` only.
+other directly. The MCP service joins both networks for vault operations. Both APIs are published on `127.0.0.1` only.
 
 ## Requirements
 
@@ -60,7 +60,14 @@ Use the absolute repository path for `--project-directory`.
 
 Each connection starts its own MCP process inside the running container.
 The service reads the existing Phoenixd password from a mounted secret and
-connects to `http://phoenixd:9740`. The MCP transport uses stdio. See
+connects to `http://phoenixd:9740`. The MCP transport uses stdio.
+
+Set `SATSBRIDGE_URL` in `.env` and recreate `mcp` to enable `vault_status`,
+`get_vault_balance`, `prepare_batch`, `commit` and `get_receipts` for an external
+lnurl2evm testnet deployment. Vault balances use Helios on Sepolia. See the
+[LNURL vault guide](mcp/README.md#lnurl-vault-tools) for validation, account
+pinning, fee limits and recovery after an unknown result. The
+[audit and coverage report](docs/lnurl-audit.md) compares the reference implementation. See
 [`mcp/README.md`](mcp/README.md) for usage and testing, and the
 [security and verification log](docs/mcp-security-review.md) for review results
 and test coverage.

@@ -1,0 +1,41 @@
+{
+  "entryPoint": {
+    "address": "0x0000000071727De22E5E9d8BAf0edAc6f37da032",
+    "version": "0.7"
+  },
+  "saltNonce": "0n",
+  "version": "1.4.1",
+  "owners": [
+    {
+      "address": "0xfb4e51Af21643CFe6e920A91855bcc5eb36aaFaA",
+      "source": "privateKey",
+      "type": "local",
+      "publicKey": "0x04a6bf8b1143b3b29714b860017bd85c677c77d75448f840fa35a8b533bf6d047b05efa528613dc36a257df70527bdb79c846cc90542a2f29b52f844cfd5ac1030"
+    },
+    {
+      "address": "0x85105A436bc594D9cc87dc6A730593bfDBdDd549",
+      "source": "custom",
+      "type": "public"
+    }
+  ],
+  "threshold": "2n",
+  "safeModuleSetupAddress": "0x2dd68b007B46fBe91B9A7c3EDa5A7a1063cB5b47",
+  "safe4337ModuleAddress": "0x75cf11467937ce3F2f357CE24ffc3DBF8fD5c226",
+  "safeProxyFactoryAddress": "0x4e1DCf7AD4e460CfD30791CCC4F9c8a4f820ec67",
+  "safeSingletonAddress": "0x41675C099F32341bf84BFc5382aF534df5C7461a",
+  "safeModules": [],
+  "validators": [],
+  "executors": [],
+  "fallbacks": [],
+  "hooks": [],
+  "attesters": [],
+  "attestersThreshold": 0,
+  "multiSendAddress": "0x38869bf66a61cF6bDB996A6aE40D5853Fd43B526",
+  "multiSendCallOnlyAddress": "0x9641d764fc13c8B624c04430C7356C1C7C8102e2",
+  "paymentToken": "0x0000000000000000000000000000000000000000",
+  "payment": "0n",
+  "paymentReceiver": "0x0000000000000000000000000000000000000000",
+  "setupTransactions": [],
+  "validUntil": 0,
+  "validAfter": 0
+}

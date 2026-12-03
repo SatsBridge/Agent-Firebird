@@ -1,0 +1,43 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { InMemoryTransport } from "@modelcontextprotocol/server";
+import { serveStdio } from "@modelcontextprotocol/server/stdio";
+import { createServer } from "../dist/server.js";
+import { VaultError } from "../dist/vault/lnurl.js";
+import { calls } from "./fixtures/vault.mjs";
+
+test("MCP discovers, validates and calls all five optional vault tools, and closes the session", async t => {
+  const seen = [];
+  const vault = Object.fromEntries(["status", "balance", "prepare", "commit", "receipts"].map(name => [name, async (...args) => { seen.push([name, args]); return { ok: true }; }]));
+  vault.close = () => seen.push(["close"]);
+  const [client, transport] = InMemoryTransport.createLinkedPair();
+  let id = 0;
+  const pending = new Map();
+  client.onmessage = message => pending.get(message.id)?.(message);
+  await client.start();
+  const handle = serveStdio(() => createServer({}, vault), { transport });
+  t.after(() => handle.close());
+  const rpc = (method, params) => new Promise((resolve, reject) => {
+    const requestId = ++id;
+    pending.set(requestId, resolve);
+    client.send({ jsonrpc: "2.0", id: requestId, method, params }).catch(reject);
+  });
+  await rpc("initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test", version: "1" } });
+  await client.send({ jsonrpc: "2.0", method: "notifications/initialized" });
+  assert.equal((await rpc("tools/list", {})).result.tools.length, 17);
+  for (const [name, args] of [["vault_status", {}], ["get_vault_balance", {}], ["prepare_batch", { calls }],
+    ["commit", { accAbstOpK1: "ab".repeat(32), waitMs: 0 }], ["get_receipts", {}]]) {
+    assert.ok(!(await rpc("tools/call", { name, arguments: args })).result.isError);
+  }
+  assert.deepEqual(seen.map(call => call[0]), ["status", "balance", "prepare", "commit", "receipts"]);
+  for (const [name, args] of [["prepare_batch", { calls: [] }], ["prepare_batch", { calls: [{ ...calls[0], operation: 1 }] }],
+    ["commit", { accAbstOpK1: "invalid" }], ["commit", { accAbstOpK1: "ab".repeat(32), waitMs: 60001 }],
+    ["lnurl_auth", { lnurl: "garbage" }]]) {
+    const result = await rpc("tools/call", { name, arguments: args });
+    assert.ok(result.error || result.result?.isError);
+  }
+  vault.status = async () => { throw new VaultError("Configured Safe address mismatch."); };
+  assert.match((await rpc("tools/call", { name: "vault_status", arguments: {} })).result.content[0].text, /Safe address mismatch/);
+  await handle.close();
+  assert.ok(seen.some(call => call[0] === "close"));
+});

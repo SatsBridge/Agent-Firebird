@@ -1,0 +1,44 @@
+import { bech32 } from "bech32";
+
+export class VaultError extends Error {}
+
+export function serviceUrl(raw: string): URL {
+  const url = new URL(raw);
+  const local = url.hostname === "[::1]" || /^127\./.test(url.hostname)
+    || /^[a-z][a-z0-9-]*$/i.test(url.hostname);
+  if ((url.protocol !== "https:" && !(url.protocol === "http:" && local))
+    || url.username || url.password || url.hash) throw new VaultError("Unsafe service URL.");
+  return url;
+}
+
+export function ownUrl(raw: string, base: string): URL {
+  const url = serviceUrl(raw);
+  if (url.origin !== new URL(base).origin) throw new VaultError("Callback origin mismatch.");
+  return url;
+}
+
+export function authUrl(lnurl: string, expected?: { base: string; k1: string; action: string }): URL {
+  try {
+    // Preserve case for the checksum decoder: mixed-case Bech32 is invalid.
+    const decoded = bech32.decode(lnurl.replace(/^lightning:/i, ""), 4096);
+    if (decoded.prefix !== "lnurl") throw new Error();
+    const url = serviceUrl(new TextDecoder("utf-8", { fatal: true }).decode(Uint8Array.from(bech32.fromWords(decoded.words))));
+    for (const name of ["tag", "k1", "action", "sig", "key"]) {
+      if (url.searchParams.getAll(name).length > 1) throw new Error();
+    }
+    const k1 = url.searchParams.get("k1");
+    const action = url.searchParams.get("action");
+    if (url.searchParams.get("tag") !== "login" || !k1 || !/^[0-9a-f]{64}$/i.test(k1)
+      || (action !== null && !["register", "login", "link", "auth"].includes(action))
+      || url.searchParams.has("key") || url.searchParams.has("sig")) throw new Error();
+    if (expected) {
+      ownUrl(url.href, expected.base);
+      if (k1.toLowerCase() !== expected.k1.replace(/^0x/i, "").toLowerCase()
+        || action !== expected.action
+        || [...url.searchParams.keys()].some(key => key.startsWith("_ext_"))) throw new Error();
+    }
+    return url;
+  } catch {
+    throw new VaultError("LNURL-auth rejected: invalid encoding, challenge, action or callback origin.");
+  }
+}

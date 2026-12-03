@@ -16,6 +16,13 @@ services:
     build:
       context: ./mcp
     image: agent-firebird-mcp:0.1.0
+    environment:
+      SATSBRIDGE_URL: ${SATSBRIDGE_URL:-}
+      SATSBRIDGE_SAFE_ADDRESS: ${SATSBRIDGE_SAFE_ADDRESS:-}
+      VAULT_MAX_FEE_SAT: ${VAULT_MAX_FEE_SAT:-5000}
+      EVM_RPC_URL: http://helios:8545
+    volumes:
+      - vault_data:/data
     stdin_open: true
     init: true
     restart: unless-stopped
@@ -31,6 +38,7 @@ services:
       - no-new-privileges:true
     networks:
       - lightning
+      - evm
 
   phoenixd:
     # acinq/phoenixd:0.9.3 (multi-arch index)
@@ -166,6 +174,7 @@ services:
       - ./mcp/e2e:/app/e2e:ro
 
 volumes:
+  vault_data:
   phoenixd_testnet_data:
   helios_sepolia_data:
   phoenixd_peer_testnet_data:

@@ -8,15 +8,20 @@
   },
   "scripts": {
     "build": "tsc",
-    "test": "npm run build && node --experimental-test-coverage --test --test-timeout=20000 tests/*.test.mjs",
+    "test": "npm run build && node --experimental-test-coverage --test-coverage-include='dist/**/*.js' --test --test-timeout=20000 tests/*.test.mjs",
     "start": "node dist/index.js"
   },
   "dependencies": {
     "@modelcontextprotocol/server": "^2.0.0",
+    "bech32": "2.0.0",
+    "viem": "2.56.8",
     "zod": "^4.6.5"
   },
   "devDependencies": {
     "@types/node": "^24.1.0",
     "typescript": "^5.9.2"
+  },
+  "overrides": {
+    "ws": "8.23.1"
   }
 }

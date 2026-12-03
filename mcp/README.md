@@ -1,6 +1,7 @@
 # Phoenixd MCP
 
-This service exposes twelve Phoenixd operations over MCP stdio. It uses the
+This service exposes twelve Phoenixd operations over MCP stdio, plus five
+optional LNURL vault tools. It uses the
 wallet already defined in the root Compose file. The intended deployment is
 one trusted local operator on the existing Bitcoin testnet3 stack.
 
@@ -26,7 +27,7 @@ npm ci --ignore-scripts
 npm test
 ```
 
-Tests cover MCP initialization, discovery and all twelve tools against a local
+Tests cover MCP initialization, discovery and all twelve wallet tools and all five optional vault tools against a local
 Phoenixd HTTP test double, including input validation, payment outcomes,
 authentication, redirect rejection and sensitive output removal. The root CI
 job runs the same build and tests inside the pinned Node image.
@@ -36,3 +37,52 @@ initialization, funding and tests against two deployed Phoenixd nodes.
 
 The dated security review, coverage measurements and deployment test results
 are in the [security and verification log](../docs/mcp-security-review.md).
+
+## LNURL vault tools
+
+Set `SATSBRIDGE_URL` in the root `.env` to your lnurl2evm deployment, then
+recreate `mcp`. Only its `testnet` instance (Sepolia, chain 11155111) is accepted.
+The deployment is external to this stack. HTTPS is required except for loopback
+and single-label Docker service names. The MCP container needs to resolve and
+reach that URL; its `localhost` refers to itself.
+
+- `vault_status`: log in with Phoenixd and return the validated Safe address.
+- `get_vault_balance`: read native ETH at the finalized block through Helios.
+- `prepare_batch`: accept 1–20 `{to, value, data}` CALLs; `value` is decimal wei.
+  A zero-value, empty-data call to the zero address deploys a new Safe.
+- `commit`: sign and pay a verified `accAbstOpK1`, then poll cached receipts.
+- `get_receipts`: return UserOperation results without triggering a chain rescan.
+
+`prepare_batch` logs in when necessary, but never signs the operation or pays.
+It checks the canonical Safe 1.4.1 / EntryPoint 0.7 contracts, 2-of-2 owners,
+CREATE2 address, deployment bytes, calldata, gas ceilings, Safe EIP-712 hash,
+EntryPoint operation hash, callback origin, invoice chain, amount, description
+and absolute expiry. Alternate setup transactions/modules and deployment fees
+are refused. Fee invoices must request whole satoshis. `VAULT_MAX_FEE_SAT`
+(default 5000) caps each invoice; Lightning routing fees are additional.
+
+For example, prepare a native transfer, inspect its returned plan and fee,
+then pass its `accAbstOpK1` to `commit`:
+
+```json
+{"calls":[{"to":"0xYOUR_RECIPIENT_ADDRESS","value":"1000000000000000","data":"0x"}]}
+```
+
+The first accepted login pins the Safe and owner in `/data/vault/safe.json`.
+Set `SATSBRIDGE_SAFE_ADDRESS` to an independently verified Safe address to
+replace this first-use trust. The `vault_data` volume preserves this pin and
+`audit.jsonl`; signatures and payment attempts require a successful audit write.
+The audit contains hashes and public account identifiers, never JWTs, invoices,
+API passwords, private keys or preimages.
+
+Only one commit per operation runs at a time in each MCP process. A payment
+with an unknown outcome is reconciled before another attempt; absence of a
+record after a timeout is not proof of failure. Once paid, later commits only
+look for receipts. An EVM revert still spends the Lightning fee. Receipts are
+backend reports; verify material results against the chain separately.
+
+Prepared batches live only in their MCP process. Keep the same stdio session
+between prepare and commit. After a restart or lost connection, inspect the
+audit, `get_outgoing_by_hash` and `get_receipts` before preparing a replacement;
+the old operation may already have executed. Raw EVM CALLs can spend the vault's
+assets; there are no asset allowlists, daily budgets or swap price policies.
