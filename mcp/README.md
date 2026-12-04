@@ -262,7 +262,7 @@ reach that URL; its `localhost` refers to itself.
 
 - `vault_status`: log in with Phoenixd and return the validated Safe address,
   with `deployed` and `safeState` from the [chain checks](#chain-checks).
-- `get_vault_balance`: read native ETH at the finalized block through Helios.
+- `get_vault_balance`: read ETH and ERC-20 [balances](#balances) through Helios.
 - `prepare_batch`: accept 1–20 calls, within the [EVM rules](#evm-rules). A call
   is a transfer `{op: "transfer", asset, to, amount}`, where `asset` is `native`
   or a token address, or a raw `{to, value, data}`. `amount` and `value` are
@@ -285,6 +285,47 @@ then pass its `accAbstOpK1` to `commit`:
 ```json
 {"calls":[{"op":"transfer","asset":"native","to":"0xYOUR_RECIPIENT_ADDRESS","amount":"1000000000000000"}]}
 ```
+
+#### Balances
+
+`get_vault_balance` reads ETH and ERC-20 of the Safe at one latest Helios block
+(a reorg is still possible), within 30 s and without a retry. The tokens are
+those of the registry, the token keys of `mcp.evm.assets` and up to 10
+addresses in the input `tokens`. The result holds `address`, `chainId`,
+`block`, `blockTime`, `balanceWei`, `registry` (`ok` or `unreadable`) and
+`tokens`; zero balances are shown. An RPC that is not Helios, an old or stopped
+head and an unread ETH balance fail the call.
+
+| Token row | Meaning |
+|---|---|
+| `error: balance_unavailable` | `balanceOf` was not read. There is no `balance`; it is not zero. |
+| `error: decimals_mismatch` | The contract disagrees with the registry. No `formatted`. |
+| `error: decimals_unavailable` | `decimals()` of a listed token was not read. No `formatted`. |
+| `listed: false` | Not in the registry: no symbol, `decimals` from the contract. |
+
+A balance is what the token contract answers. It proves no value.
+
+##### Token registry
+
+`/etc/firebird/tokens.yaml` (`TOKENS_CONFIG`; in the repository `tokens.yaml`,
+mounted read-only) gives symbol and decimals. It grants no rights: what may be
+spent is `mcp.evm.assets`. No symbol is read from a contract, and no tool
+writes the file.
+
+```yaml
+version: 1
+chain_id: 11155111
+tokens:
+  - {address: "0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238", symbol: USDC, decimals: 6}
+```
+
+At most 32 tokens; a quoted address with checksum, not zero, used once; a symbol
+of 1 to 12 letters, digits, `.` or `-`, unique without case and not `ETH`;
+`decimals` 0 to 77; no other fields. Any error makes the whole registry
+unreadable: balances are then unlisted, and Lightning and the policy checks are
+not affected. `get_policy` shows the registry as `evm.tokens`, which is
+operator data that is not checked against the chain. The file is read on each
+call; recreate `mcp` after an edit.
 
 #### Chain checks
 

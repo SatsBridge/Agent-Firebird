@@ -4,10 +4,13 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { bech32 } from "bech32";
-import { createPublicClient, http } from "viem";
+import { formatUnits, getAddress, isAddress, type Address } from "viem";
 import { sepolia } from "viem/chains";
 import { PhoenixdClient, PaymentFailedError } from "../phoenixd/client.js";
-import { ChainVerifier, type ChainBalances, type ReportedReceipt, type SafeCheck } from "./chain.js";
+import { loadPolicy } from "../policy/engine.js";
+import { policyPaths } from "../policy/paths.js";
+import { loadTokens, tokensPath, type Token } from "../tokens.js";
+import { ChainVerifier, type ChainBalances, type Holding, type ReportedReceipt, type SafeCheck } from "./chain.js";
 import { ownUrl, serviceUrl, VaultError } from "./lnurl.js";
 import { VAULT_INSTANCES, VaultSession, type Snapshot, type VaultInstance } from "./session.js";
 import { address, hash, prepareSchema, refuseSelfCall, same, uint, validatePrepared, wireCall, type Prepared, type WireCall } from "./security.js";
@@ -23,6 +26,9 @@ export type VaultOptions = {
   loginTimeoutMs?: number;
   chainTimeoutMs?: number;
   receiptsTimeoutMs?: number;
+  tokensFile?: string;
+  /** Asset keys of the policy: its tokens are read too. */
+  policyAssets?: () => Promise<readonly string[]>;
 };
 type Batch = {
   response: Prepared; session: Snapshot; calls: WireCall[]; paymentHash: string;
@@ -80,6 +86,19 @@ export function invoiceDeadline(invoice: string): number {
   const deadline = (timestamp + expiry) * 1000;
   if (!Number.isSafeInteger(deadline) || timestamp * 1000 > Date.now() + 60_000 || deadline <= Date.now() + 5000) throw new VaultError("Fee invoice expired or has an invalid timestamp.");
   return deadline;
+}
+
+// symbol and listed come from the registry only; a listed token must agree on decimals.
+function tokenRow(token: Address, listed: Token | undefined, { balance, decimals }: Holding) {
+  const head = { address: token, listed: !!listed, ...(listed ? { symbol: listed.symbol, decimals: listed.decimals } : {}) };
+  if (balance === undefined) return { ...head, error: "balance_unavailable" };
+  const amount = { balance: String(balance) };
+  if (listed) {
+    if (decimals !== listed.decimals) return { ...head, ...amount, error: decimals === undefined ? "decimals_unavailable" : "decimals_mismatch" };
+    return { ...head, ...amount, formatted: formatUnits(balance, decimals) };
+  }
+  if (decimals === undefined || decimals > 77) return { ...head, ...amount };
+  return { ...head, decimals, ...amount, formatted: formatUnits(balance, decimals) };
 }
 
 export class VaultClient {
@@ -180,12 +199,17 @@ export class VaultClient {
   async balances(safe: string, tokens: readonly string[]): Promise<ChainBalances | undefined> {
     return this.chain.balances(address.parse(safe), tokens.map(token => address.parse(token)));
   }
-  async balance() {
+  async balance(requested: readonly string[] = []) {
     const session = await this.session.login();
-    const client = createPublicClient({ chain: sepolia, transport: http(this.options.rpc, { timeout: this.options.timeoutMs ?? 15_000, retryCount: 0 }) });
-    if (await client.getChainId() !== sepolia.id) throw new VaultError("Ethereum RPC chain mismatch.");
-    return { address: session.address, chainId: sepolia.id,
-      balanceWei: (await client.getBalance({ address: address.parse(session.address), blockTag: "finalized" })).toString() };
+    const registry = await loadTokens(this.options.tokensFile ?? tokensPath(process.env));
+    const assets = await this.options.policyAssets?.().catch(() => []) ?? [];
+    const listed = new Map(registry?.map(token => [token.address.toLowerCase(), token]));
+    const wanted = [...listed.keys(), ...assets.filter(item => isAddress(item, { strict: false })), ...requested];
+    const tokens = [...new Set(wanted.map(item => item.toLowerCase()))].map(item => getAddress(item));
+    const read = await this.chain.holdings(address.parse(session.address), tokens);
+    return { address: session.address, chainId: sepolia.id, block: read.block, blockTime: read.time,
+      balanceWei: String(read.native), registry: registry ? "ok" : "unreadable",
+      tokens: tokens.map((token, index) => tokenRow(token, listed.get(token.toLowerCase()), read.tokens[index]!)) };
   }
   private requireCapacity(): void {
     if (this.batches.size >= 128) throw new VaultError("Prepared batch capacity reached. Reconcile outstanding operations or restart after review.");
@@ -377,5 +401,6 @@ export function vaultFromEnv(phoenixd: PhoenixdClient): VaultClient | undefined 
     base: process.env.SATSBRIDGE_URL, instance: (process.env.SATSBRIDGE_INSTANCE || "sepolia") as VaultInstance, rpc: process.env.EVM_RPC_URL || "http://helios:8545",
     dataDir: process.env.VAULT_DATA_DIR || "/data/vault", maxFeeSat: Number(process.env.VAULT_MAX_FEE_SAT || 5000),
     ...(process.env.SATSBRIDGE_SAFE_ADDRESS ? { expectedSafe: process.env.SATSBRIDGE_SAFE_ADDRESS } : {}),
+    policyAssets: async () => Object.keys((await loadPolicy(policyPaths(process.env).config))?.mcp.evm.assets ?? {}),
   });
 }

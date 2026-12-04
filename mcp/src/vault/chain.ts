@@ -19,6 +19,8 @@ const MAX_VERIFIED = 20;
 
 export type SafeCheck = { block: bigint; deployed: boolean; owners: readonly Address[]; mismatch?: string };
 export type ChainBalances = { block: string; balances: Record<string, string> };
+export type Holding = { balance?: bigint | undefined; decimals?: number | undefined };
+export type Holdings = { block: string; time: number; native: bigint; tokens: Holding[] };
 export type ReportedReceipt = {
   userOpHash: string; success: boolean; actualGasUsed: string; actualGasCostWei: string; transactionHash: string; blockNumber: string;
 };
@@ -49,7 +51,7 @@ export class ChainVerifier {
     if (!version.startsWith("helios") || chainId !== sepolia.id) throw new VaultError("The Ethereum RPC is not Helios on Sepolia (evm_rpc_unverified).");
     const block = await client.getBlock({ blockTag: "latest" });
     if (Date.now() / 1000 - Number(block.timestamp) > MAX_HEAD_AGE_S) throw new VaultError("The latest Helios block is older than 5 minutes (evm_state_stale).");
-    return { client, number: block.number };
+    return { client, number: block.number, time: Number(block.timestamp) };
   }
 
   /** The state of a Safe at one fresh block. Without `owners`, any two owners pass. */
@@ -106,6 +108,29 @@ export class ChainVerifier {
       return { block: String(blockNumber), balances };
     } catch {
       return undefined;
+    }
+  }
+
+  /** ETH and tokens at one fresh block. Throws without the head or ETH; an unread token value is left out. */
+  async holdings(safe: Address, tokens: readonly Address[]): Promise<Holdings> {
+    const deadline = Date.now() + this.checkMs;
+    try {
+      const { client, number: blockNumber, time } = await within(this.checkMs, this.head());
+      const read = <T>(work: Promise<T>) => within(deadline - Date.now(), work).catch(() => undefined);
+      const [native, ...rows] = await Promise.all([
+        within(deadline - Date.now(), client.getBalance({ address: safe, blockNumber })),
+        ...tokens.map(async token => {
+          const contract = { address: token, abi: erc20Abi, blockNumber } as const;
+          const [balance, decimals] = await Promise.all([
+            read(client.readContract({ ...contract, functionName: "balanceOf", args: [safe] })),
+            read(client.readContract({ ...contract, functionName: "decimals" })),
+          ]);
+          return { balance, decimals };
+        }),
+      ]);
+      return { block: String(blockNumber), time, native: native as bigint, tokens: rows as Holding[] };
+    } catch (error) {
+      throw error instanceof VaultError ? error : unavailable();
     }
   }
 

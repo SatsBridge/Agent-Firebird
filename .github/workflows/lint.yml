@@ -98,4 +98,5 @@ jobs:
             -v "${{ github.workspace }}/mcp/e2e:/app/e2e:ro" \
             -v "${{ github.workspace }}/mcp/policygate.yaml:/app/policygate.yaml:ro" \
             -v "${{ github.workspace }}/mcp/policygate.e2e.yaml:/app/policygate.e2e.yaml:ro" \
+            -v "${{ github.workspace }}/mcp/tokens.yaml:/app/tokens.yaml:ro" \
             firebird-mcp-test npm test

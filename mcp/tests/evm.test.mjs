@@ -68,11 +68,11 @@ function fakeVault() {
 }
 const allowed = spend => ({ decision: "allow", mode: "enforce", code: "", matched_by: "", reason: "ok", cost_sat: 16, ...(spend ? { evm_spend: spend } : {}) });
 
-async function setup(t, { mode, paths } = {}) {
+async function setup(t, { mode, paths, tokensFile } = {}) {
   paths ??= await policyDir(t, mode);
   const engine = fakeEngine(), phoenixd = fakePhoenixd(), vault = fakeVault();
   engine.answer = allowed({ native: "100" });
-  const guard = await createGuard({ engine, phoenixd, vault, config: paths.config, stateDir: paths.state });
+  const guard = await createGuard({ engine, phoenixd, vault, config: paths.config, stateDir: paths.state, tokensFile });
   t.after(() => guard.close());
   const ledger = async (file = "evm-holds.json") => {
     try { return JSON.parse(await readFile(`${paths.state}/${file}`, "utf8")).holds; } catch { return []; }
@@ -248,4 +248,15 @@ test("get_policy shows the EVM rules and what is left of each asset", async t =>
   const raw = (await guard.describe()).evm;
   assert.match(raw.raw_calls, /only the target and the native value/);
   assert.equal(raw.remaining_daily.native, "0");
+});
+
+test("get_policy shows the token registry of the operator, or that it cannot be read", async t => {
+  const paths = await policyDir(t);
+  const tokensFile = `${paths.dir}/tokens.yaml`;
+  const token = { address: TOKEN, symbol: "T", decimals: 6 };
+  await writeFile(tokensFile, `version: 1\nchain_id: 11155111\ntokens:\n  - {address: "${TOKEN}", symbol: T, decimals: 6}\n`);
+  const { guard } = await setup(t, { paths, tokensFile });
+  assert.deepEqual((await guard.describe()).evm.tokens, [token]);
+  await writeFile(tokensFile, "{ not yaml");
+  assert.equal((await guard.describe()).evm.tokens, "unreadable");
 });

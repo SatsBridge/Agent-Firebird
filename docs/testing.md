@@ -36,6 +36,7 @@ Use Node 24. The test command compiles TypeScript, then runs
 | `tests/evm.test.mjs` | The `transfer` form, the EVM snapshots, the EVM permission journal and the EVM part of `get_policy`, with a stub engine and a fake vault. |
 | `tests/policy-evm-binary.test.mjs` | The real `policygate`, server and vault against a fake lnurl2evm: refusal before the backend, a held transfer, a policy tightened after `prepare_batch`, two commits against one daily budget, a batch above `ask_above`, `replay`. |
 | `tests/vault-balance.test.mjs`, `tests/policy-balance.test.mjs` | The balances read through Helios (one block, failures, hangs) and when the guard reads them. |
+| `tests/tokens.test.mjs`, `tests/vault-holdings.test.mjs` | The token registry and `get_vault_balance`: one block, the set of tokens, error rows, a hanging token, a broken registry and no read of `symbol`. |
 | `tests/policy-config.test.mjs` | Both policy files name every registered tool. |
 | `tests/policy-binary.test.mjs` | The real `policygate` behind the real server. |
 
@@ -102,6 +103,7 @@ docker build --target build -t firebird-mcp-test ./mcp
 docker run --rm --network none -v "$PWD/mcp/tests:/app/tests:ro" \
   -v "$PWD/mcp/e2e:/app/e2e:ro" \
   -v "$PWD/mcp/policygate.yaml:/app/policygate.yaml:ro" \
+  -v "$PWD/mcp/tokens.yaml:/app/tokens.yaml:ro" \
   -v "$PWD/mcp/policygate.e2e.yaml:/app/policygate.e2e.yaml:ro" \
   firebird-mcp-test npm test
 ```

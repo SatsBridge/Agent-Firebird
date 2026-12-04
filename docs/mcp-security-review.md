@@ -579,3 +579,23 @@ without differences. In the same stack, with `ask_above_sat: 1`, a
 `pay_invoice` of `claude -p` ended in `approval_declined`; the log holds the ask
 and the refusal. Not run: the dialog of an interactive client, live E2E and the
 live vault flow.
+
+## Token balances and the registry, 2026-12-04
+
+`get_vault_balance` now reads ETH and ERC-20 of the Safe through Helios at one
+latest block instead of native ETH at the finalized one, with symbol and
+decimals from an operator file mounted read-only
+([balances](../mcp/README.md#balances)). No tool writes the registry, it grants
+no rights, and the policy guard does not read it.
+
+Accepted limits:
+
+- Helios proves state, not that a token is honest: a balance is what the
+  contract answers.
+- The block is the optimistic head; a reorg is possible.
+- A caller can make the server read `balanceOf` and `decimals` of up to 10
+  addresses of its choice. Only numbers are accepted; `symbol` is never read.
+- `get_policy` shows the registry without a check against the chain.
+
+The USDC and WETH entries were checked on 2026-12-04 against the Circle and
+Uniswap address lists and through Helios (code, symbol, decimals).

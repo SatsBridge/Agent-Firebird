@@ -87,6 +87,10 @@ With the empty recipient list every vault batch is refused. Add your addresses
 under `mcp.evm.recipients`; see the
 [EVM rules](mcp/README.md#evm-rules).
 
+`get_vault_balance` reads ETH and the tokens of the operator registry,
+[`mcp/tokens.yaml`](mcp/tokens.yaml); see
+[token registry](mcp/README.md#token-registry).
+
 `get_policy` shows the mode, the limits and the remaining budget. A refused call
 returns a code, the matched rule and a reason. After you edit the policy, run
 `docker compose up -d --force-recreate mcp`. Modes, deny codes, holds and the
@@ -302,8 +306,9 @@ process, so do not restart `mcp` (or end a stdio session) between these steps:
    `vault_status` and inspect that address with the CLI `vault` command. If
    undeployed, prepare a transfer of `0` native to the CLI wallet, then call
    `commit` with its identifier. This spends testnet Lightning fees.
-2. Fund the returned Safe with CLI `send`, then check its receipt. Wait until
-   `finalized` is true before comparing the CLI balance with `get_vault_balance`.
+2. Fund the returned Safe with CLI `send`, then check its receipt.
+   `get_vault_balance` reads the latest Helios block and the CLI the finalized
+   one: compare them after `finalized` is true.
    A deployed vault should report two owners and threshold `2`.
 3. Prepare a native transfer of `1000000000000000` back to the CLI wallet's
    address. Inspect the plan, commit it, and verify

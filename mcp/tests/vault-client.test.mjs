@@ -221,14 +221,6 @@ test("receipts omit sensitive metadata and refuse malformed records and redirect
   await assert.rejects(client.receipts());
   assert.ok(!state.requests.some(req => req.url === "/stolen"));
 });
-test("balance uses finalized ETH and checks the RPC chain", async t => {
-  const { client, state } = await setup(t);
-  assert.equal((await client.balance()).balanceWei, "291");
-  const balanceRequest = state.requests.find(req => req.url === "/rpc" && JSON.parse(req.body).method === "eth_getBalance");
-  assert.equal(JSON.parse(balanceRequest.body).params[1], "finalized");
-  state.chainId = "0x1";
-  await assert.rejects(client.balance(), /chain mismatch/);
-});
 test("vault is opt-in and configuration rejects bad fee limits and credentials in URLs", () => {
   const old = process.env.SATSBRIDGE_URL;
   delete process.env.SATSBRIDGE_URL;

@@ -72,7 +72,7 @@ export async function backend() {
     } else if (req.url === "/rpc") {
       const rpc = JSON.parse(body);
       if (state.chain.down || state.chain.fail.has(rpc.method)) return json(res, { error: "private-rpc-data" }, 500);
-      if (state.chain.hang.has(rpc.method)) return;
+      if (state.chain.hang.has(rpc.method) || (rpc.method === "eth_call" && state.chain.hangTokens.has(rpc.params[0].to.toLowerCase()))) return;
       const result = rpc.method === "eth_chainId" ? state.chainId : chainResult(state.chain, rpc);
       json(res, { jsonrpc: "2.0", id: rpc.id, result });
     } else json(res, { error: "private-server-data" }, 500);

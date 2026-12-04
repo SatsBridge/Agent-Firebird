@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { loadTokens, tokensPath } from "../tokens.js";
 import { InputError, PaymentFailedError, type PaymentSent, type PhoenixdClient } from "../phoenixd/client.js";
 import type { ChainBalances } from "../vault/chain.js";
 import type { VaultClient } from "../vault/client.js";
@@ -51,6 +52,7 @@ export type GuardOptions = {
   config: string;
   stateDir: string;
   approvalMs?: number | undefined;
+  tokensFile?: string | undefined;
 };
 
 export async function createGuard(options: GuardOptions): Promise<PolicyGuard> {
@@ -378,6 +380,7 @@ export class PolicyGuard implements Guard {
     };
     return {
       ...evm,
+      tokens: await loadTokens(this.options.tokensFile ?? tokensPath(process.env)) ?? "unreadable",
       balance_rule: BALANCE_RULE,
       ...(evm.allow_raw_calls ? { raw_calls: RAW_CALLS } : {}),
       ...(spent ? { spent, remaining_daily: Object.fromEntries(Object.entries(evm.assets).map(([asset, limits]) => [asset, left(asset, limits.max_daily)])) } : {}),

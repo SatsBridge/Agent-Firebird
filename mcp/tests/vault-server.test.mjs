@@ -41,10 +41,16 @@ test("MCP discovers, validates and calls all five optional vault tools, and leav
   }
   assert.deepEqual(seen.map(call => call[0]), ["status", "balance", "prepare", "commit", "receipts"]);
   for (const [name, args] of [["prepare_batch", { calls: [] }], ["prepare_batch", { calls: [{ ...calls[0], operation: 1 }] }],
-    ["commit", { accAbstOpK1: "invalid" }], ["commit", { accAbstOpK1: "ab".repeat(32), waitMs: 60001 }]]) {
+    ["commit", { accAbstOpK1: "invalid" }], ["get_vault_balance", { tokens: ["0x12"] }],
+    ["get_vault_balance", { tokens: Array(11).fill(`0x${"11".repeat(20)}`) }], ["commit", { accAbstOpK1: "ab".repeat(32), waitMs: 60001 }]]) {
     const result = await rpc("tools/call", { name, arguments: args });
     assert.ok(result.error || result.result?.isError);
   }
+  const tokens = [`0x${"11".repeat(20)}`];
+  assert.ok(!(await rpc("tools/call", { name: "get_vault_balance", arguments: { tokens } })).result.isError);
+  assert.deepEqual(seen.at(-1), ["balance", [tokens]]);
+  assert.match(tools.find(tool => tool.name === "get_vault_balance").description, /ERC-20.*fresh block.*never read from the contract/);
+  assert.match(tools.find(tool => tool.name === "get_policy").description, /operator data, not checked against the chain/);
   vault.status = async () => { throw new VaultError("Configured Safe address mismatch."); };
   assert.match((await rpc("tools/call", { name: "vault_status", arguments: {} })).result.content[0].text, /Safe address mismatch/);
   await handle.close();
