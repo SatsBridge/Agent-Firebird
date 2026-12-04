@@ -231,8 +231,17 @@ export class VaultClient {
     return { key, batch };
   }
   peek(k1: string) {
-    const { feeSat, paymentHash, paid, attempted } = this.find(k1).batch;
-    return { feeSat, paymentHash, paid, attempted };
+    const { feeSat, paymentHash, paid, attempted, signature, response, session, calls } = this.find(k1).batch;
+    const op = response.userOp;
+    return { feeSat, paymentHash, paid, attempted, signed: signature !== undefined,
+      safe: session.address, userOpHash: response.userOpHash, calls,
+      gas: {
+        call_gas_limit: String(op.callGasLimit), verification_gas_limit: String(op.verificationGasLimit),
+        pre_verification_gas: String(op.preVerificationGas), max_fee_per_gas: String(op.maxFeePerGas),
+        max_priority_fee_per_gas: String(op.maxPriorityFeePerGas),
+        paymaster_verification_gas_limit: String(op.paymasterVerificationGasLimit),
+        paymaster_post_op_gas_limit: String(op.paymasterPostOpGasLimit),
+      } };
   }
   async commit(k1: string, waitMs = 30_000, gate: CommitGate = {}): Promise<unknown> {
     const { key, batch } = this.find(k1);

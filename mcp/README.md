@@ -61,6 +61,46 @@ budget counts the Phoenixd history of 24 hours, settled holds that are not in
 the history yet, and open and unknown holds. It survives restarts. The session
 budget is per process and is not a protection: a restart resets it.
 
+### EVM rules
+
+`prepare_batch` and `commit` are judged call by call from the wire calls
+`{to, value, data}` that will be signed. The server turns a `transfer` element
+into a wire call before the policy sees it. The section `mcp.evm`:
+
+| Key | Meaning |
+|---|---|
+| `recipients` | Addresses that can receive the native coin and tokens. |
+| `contracts` | Targets of raw calls. Used only with `allow_raw_calls`. |
+| `allow_raw_calls` | Allows calldata that is not empty and not an ERC-20 `transfer`. |
+| `assets` | By `native` or a token address: `max_batch` for one batch and `max_daily`, as decimal strings in base units. An asset that is not listed cannot be moved. |
+| `gas_caps` | Seven gas limits of the operation. The server has its own fixed ceilings; the policy can only be stricter. |
+
+Every key is required and an empty list allows nothing. The default lists no
+recipient, so every batch is refused until the operator adds one. A new Safe is
+deployed by a batch too, so it also needs a listed recipient.
+
+| Calls | Rule |
+|---|---|
+| Empty calldata | `to` in `recipients`. |
+| ERC-20 `transfer`, canonical encoding | Recipient in `recipients`, token in `assets`; with a native value also the token in `recipients`. |
+| `approve`, `transferFrom` | Always refused. |
+| Other encodings of these three methods | Always refused. |
+| Anything else (raw) | `allow_raw_calls` and `to` in `contracts`. **Only the target and the native value are checked:** such a call can still spend tokens or grant rights (`increaseAllowance`, `permit`, methods of the contract itself). |
+
+A call to the Safe itself is always refused. `prepare_batch` checks every rule
+but the gas caps, before the backend is asked, and reserves nothing. `commit`
+checks everything again, with the gas of the prepared operation, before it
+signs or pays; a repeated `commit` whose fee is paid signs nothing and is not
+judged by these rules. `ask` rules are refusals: the server cannot ask yet.
+
+`max_daily` bounds the sum of the operations whose signature was requested in
+the last 24 hours. It does not bound what executes in a day: a signed operation
+can stay valid longer. These sums are in `/data/policy/evm-holds.json`
+(`paper-evm-holds.json` in paper mode), one row for each operation, written
+before the signature. A row is removed early only if no signature was
+requested. A failed payment or a failed signer keeps it. `policy-holds` does
+not list or release these rows.
+
 ### Modes
 
 | `mode` | Effect |
@@ -88,6 +128,12 @@ A refused call is an MCP error with `{code, matched_by, reason}`.
 | `invalid_input` | The arguments cannot be judged. |
 | `unknown_tool`, `policy_error` | No rule for the tool, or the policy cannot be used. With `policy_error`, tools of kind `read` still run. |
 | `engine_error` | `policygate` gave no usable answer within 2 s. |
+| `self_call`, `malformed_call`, `method_forbidden` | A call to the Safe itself, a broken ERC-20 call, or `approve` / `transferFrom`. No setting allows them. |
+| `raw_disabled`, `contract_not_allowed` | A raw call while they are off, or to a contract that is not listed. |
+| `recipient_not_allowed`, `asset_not_allowed` | The recipient or the asset is not listed. |
+| `asset_batch_limit`, `asset_daily_budget` | The batch is over `max_batch`, or does not fit what is left of `max_daily`. |
+| `gas_cap` | A gas value of the operation is over the policy. |
+| `evm_hold_unavailable` | The daily sum of the assets could not be saved, so nothing is signed. |
 | `spend_lock` | Another process holds the spend lock, so this one cannot spend (for example stdio beside HTTP). |
 | `mode_changed` | The policy switched to `paper` during the call. |
 | `audit_unavailable` | The intent could not be recorded. |
@@ -125,6 +171,18 @@ docker compose run --rm --no-deps mcp policygate replay --log /data/policy/audit
 ```
 
 `backtest --log FILE --config FILE` runs the recorded calls under another policy.
+For a batch the log holds the target, value, class, counterparty, amount and the
+SHA-256 of the calldata of each call, not the calldata.
+
+A policy without `mcp.evm` cannot be used, so `replay` reports decisions of such
+a policy as unverifiable. When you upgrade from such a policy, keep the old log
+under another name and let a new one start:
+
+```bash
+docker compose stop mcp
+docker compose run --rm --no-deps mcp mv /data/policy/audit.jsonl /data/policy/audit-stage1.jsonl
+docker compose up -d --build mcp
+```
 
 ## Verification
 
@@ -167,8 +225,10 @@ reach that URL; its `localhost` refers to itself.
 
 - `vault_status`: log in with Phoenixd and return the validated Safe address.
 - `get_vault_balance`: read native ETH at the finalized block through Helios.
-- `prepare_batch`: accept 1–20 `{to, value, data}` CALLs; `value` is decimal wei.
-  A zero-value, empty-data call to the zero address deploys a new Safe.
+- `prepare_batch`: accept 1–20 calls, within the [EVM rules](#evm-rules). A call
+  is a transfer `{op: "transfer", asset, to, amount}`, where `asset` is `native`
+  or a token address, or a raw `{to, value, data}`. `amount` and `value` are
+  decimal strings in base units (wei). Any batch deploys a new Safe.
 - `commit`: sign and pay a verified `accAbstOpK1`, then poll cached receipts.
 - `get_receipts`: return UserOperation results without triggering a chain rescan.
 
@@ -184,7 +244,7 @@ For example, prepare a native transfer, inspect its returned plan and fee,
 then pass its `accAbstOpK1` to `commit`:
 
 ```json
-{"calls":[{"to":"0xYOUR_RECIPIENT_ADDRESS","value":"1000000000000000","data":"0x"}]}
+{"calls":[{"op":"transfer","asset":"native","to":"0xYOUR_RECIPIENT_ADDRESS","amount":"1000000000000000"}]}
 ```
 
 The first accepted login pins the Safe and owner in `/data/vault/safe.json`.

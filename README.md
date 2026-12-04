@@ -80,6 +80,12 @@ small testnet values, not reviewed for real funds:
 | Lightning fee reserve, added to each spend | 5 sat + 1 % |
 | Vault batch fee (`commit`) | 100 sat |
 | `create_invoice`, `create_offer` amount | 5000 sat |
+| Vault native ETH, one batch / 24 hours of signatures | 0.001 / 0.003 ETH |
+| Vault recipients, contracts, raw calls | none, none, off |
+
+With the empty recipient list every vault batch is refused. Add your addresses
+under `mcp.evm.recipients`; see the
+[EVM rules](mcp/README.md#evm-rules).
 
 `get_policy` shows the mode, the limits and the remaining budget. A refused call
 returns a code, the matched rule and a reason. After you edit the policy, run
@@ -257,14 +263,16 @@ To test the MCP vault flow, set `SATSBRIDGE_URL` and run
 `docker compose up -d --build mcp`. A prepared operation lives in the MCP
 process, so do not restart `mcp` (or end a stdio session) between these steps:
 
-1. Call `vault_status` and inspect that address with the CLI `vault` command.
-   If undeployed, prepare a zero-value, empty-data CALL to the zero address,
-   then call `commit` with its identifier. This spends testnet Lightning fees.
+1. Add the CLI wallet address to `mcp.evm.recipients` in
+   [`mcp/policygate.yaml`](mcp/policygate.yaml) and recreate `mcp`. Call
+   `vault_status` and inspect that address with the CLI `vault` command. If
+   undeployed, prepare a transfer of `0` native to the CLI wallet, then call
+   `commit` with its identifier. This spends testnet Lightning fees.
 2. Fund the returned Safe with CLI `send`, then check its receipt. Wait until
    `finalized` is true before comparing the CLI balance with `get_vault_balance`.
    A deployed vault should report two owners and threshold `2`.
-3. Prepare a CALL back to the CLI wallet's address with `value` set to
-   `1000000000000000` and `data` to `0x`. Inspect the plan, commit it, and verify
+3. Prepare a native transfer of `1000000000000000` back to the CLI wallet's
+   address. Inspect the plan, commit it, and verify
    the returned transaction hash with CLI `receipt`. After finality, CLI
    `status` should show the returned ETH and the vault should show the debit.
 

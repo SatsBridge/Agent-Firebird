@@ -17,6 +17,7 @@ const decisionSchema = z.object({
   reason: z.string(),
   cost_sat: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
   decision_id: z.string().regex(/^[A-Za-z0-9_-]{0,64}$/),
+  evm_spend: z.record(z.string(), z.string().regex(/^\d+$/)).optional(),
 });
 export type Decision = z.infer<typeof decisionSchema>;
 
@@ -88,12 +89,22 @@ class ProcessError extends Error {}
 
 const sum = z.number().int().nonnegative();
 const modeSchema = z.enum(["enforce", "observe", "paper"]);
+const units = z.string().regex(/^\d+$/);
+const evmSchema = z.object({
+  recipients: z.array(z.string()),
+  contracts: z.array(z.string()),
+  allow_raw_calls: z.boolean(),
+  assets: z.record(z.string(), z.object({ max_batch: units, max_daily: units })),
+  gas_caps: z.record(z.string(), sum),
+});
+
 const policySchema = z.object({
   mode: modeSchema.default("enforce"),
   mcp: z.object({
     limits: z.object({ max_payment_sat: sum, session_budget_sat: sum, daily_budget_sat: sum, ask_above_sat: sum.optional() }),
     lightning_fee_reserve: z.object({ base_sat: sum, ppm: sum }),
     tools: z.record(z.string(), z.object({ kind: z.enum(["read", "write", "spend"]), mode: modeSchema.optional() }).loose()),
+    evm: evmSchema,
   }),
 });
 export type Policy = z.infer<typeof policySchema> & { hash: string };

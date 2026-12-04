@@ -42,8 +42,16 @@ mcp:
   tool_prefix: mcp__firebird__
   limits: {max_payment_sat: 100, session_budget_sat: 300, daily_budget_sat: 1000}
   lightning_fee_reserve: {base_sat: 5, ppm: 10000}
+  evm:
+    recipients: ["0x1111111111111111111111111111111111111111"]
+    contracts: []
+    allow_raw_calls: false
+    assets:
+      native: {max_batch: "1000", max_daily: "3000"}
+    gas_caps: {call_gas_limit: 5000000, verification_gas_limit: 5000000, pre_verification_gas: 600000, max_fee_per_gas: 50000000000, max_priority_fee_per_gas: 10000000000, paymaster_verification_gas_limit: 500000, paymaster_post_op_gas_limit: 500000}
   tools:
     pay_invoice: {kind: spend}
+    prepare_batch: {kind: write}
     commit: {kind: spend, max_fee_sat: 100}
     create_invoice: {kind: write, max_amount_sat: 5000, require_amount: true}
     get_info: {kind: read}

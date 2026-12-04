@@ -2,28 +2,13 @@
 // one in the image, or Go with the fork sources in POLICYGATE_SRC.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync } from "node:fs";
 import { readFile, stat, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { InMemoryTransport } from "@modelcontextprotocol/server";
-import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { createServer } from "../dist/server.js";
 import { createGuard } from "../dist/policy/guard.js";
 import { PagEngine } from "../dist/policy/engine.js";
+import { binary, skip } from "./fixtures/binary.mjs";
+import { connect } from "./fixtures/mcp.mjs";
 import { HASH, fakePhoenixd, policyDir } from "./fixtures/policy.mjs";
-
-function findBinary() {
-  for (const path of [process.env.POLICYGATE_BIN, "/usr/local/bin/policygate"]) if (path && existsSync(path)) return path;
-  if (!process.env.POLICYGATE_SRC) return undefined;
-  try {
-    const out = `${mkdtempSync(`${tmpdir()}/policygate-`)}/policygate`;
-    execFileSync("go", ["build", "-o", out, "./cmd/policygate"], { cwd: process.env.POLICYGATE_SRC, stdio: "inherit" });
-    return out;
-  } catch { return undefined; }
-}
-const binary = findBinary();
-const skip = binary ? false : "no policygate binary: set POLICYGATE_BIN, or install Go and set POLICYGATE_SRC";
 
 async function start(t, mode = "enforce") {
   const paths = await policyDir(t);
@@ -33,24 +18,8 @@ async function start(t, mode = "enforce") {
   const forbidden = [];
   for (const name of ["createInvoice", "createOffer", "lnurlAuth"]) phoenixd[name] = async () => { forbidden.push(name); return {}; };
   const guard = await createGuard({ engine: new PagEngine({ binary, config: paths.config }), phoenixd, config: paths.config, stateDir: paths.state });
-  const [client, transport] = InMemoryTransport.createLinkedPair();
-  const pending = new Map();
-  let id = 0;
-  client.onmessage = message => pending.get(message.id)?.(message);
-  await client.start();
-  const handle = serveStdio(() => createServer(phoenixd, undefined, guard), { transport });
-  t.after(async () => { await handle.close(); guard.close(); });
-  const rpc = (method, params) => new Promise((resolve, reject) => {
-    const requestId = ++id;
-    pending.set(requestId, resolve);
-    client.send({ jsonrpc: "2.0", id: requestId, method, params }).catch(reject);
-  });
-  await rpc("initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test", version: "1" } });
-  await client.send({ jsonrpc: "2.0", method: "notifications/initialized" });
-  const call = async (name, args = {}) => {
-    const { result } = await rpc("tools/call", { name, arguments: args });
-    return { error: result.isError === true, text: result.content[0].text };
-  };
+  t.after(() => guard.close());
+  const { call } = await connect(t, () => createServer(phoenixd, undefined, guard));
   const records = async () => (await readFile(`${paths.state}/audit.jsonl`, "utf8")).trim().split("\n").map(JSON.parse);
   return { ...paths, phoenixd, forbidden, call, records };
 }

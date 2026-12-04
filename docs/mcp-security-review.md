@@ -407,7 +407,6 @@ than it should be. **Low** means defense in depth.
 
 | ID | Priority | Finding | Proposed fix |
 |---|---|---|---|
-| M3 | Medium | The vault can move any EVM value to any address. Only the 2-of-2 co-signer and the client prompt stop it. | Stage 2 of the plan: target allowlist, per-asset limits in base units, no raw calldata by default. |
 | M4 | Medium | The MCP does not read the Safe state on chain, so it does not see a change of owners, threshold, modules, guard or fallback handler that was made before the self-call refusal or without this server. | Check 5.1 of the Helios plan reads the Safe state through Helios before each `commit`. |
 
 ### Backups
@@ -495,3 +494,30 @@ stack, because the `phoenixd-peer` volume and secrets no longer exist.
 Not run: receiving a live payment (the payee has no channel and cannot pay),
 the `e2e` runner `mcp/e2e/payments.mjs` with its new steps, and a live vault
 flow.
+
+## EVM policy of the vault, 2026-12-04
+
+Stage 2 of the [policy engine plan](policy-engine-plan.md), without approval.
+`policygate` (fork commit `0c83ad1`) judges each call of `prepare_batch` and
+`commit`. See the [EVM rules](../mcp/README.md#evm-rules). This replaces the
+statements in earlier sections that the EVM side of a batch is not judged.
+
+| Item | State | How |
+|---|---|---|
+| M3 | Closed | Recipient and contract lists (empty by default), per-asset limits for a batch and for 24 hours of signatures, no raw calls by default, `approve` and `transferFrom` refused, gas caps from the policy. |
+
+Accepted limits:
+
+- With `allow_raw_calls`, only the target and the native value of a raw call are
+  checked. It can still spend tokens or grant rights.
+- The 24-hour limit bounds signatures that were requested, not what executes.
+  A signed operation has no expiry.
+- The rules judge the calls that this server signs. They do not stop the backend
+  (see the login signature finding) or a process that goes around the server.
+- `ask` rules are still refusals.
+
+Verified on 2026-12-04: unit and MCP tests, 336 pass with the real
+`policygate` in the Docker test stage (99.46% lines, 96.19% branches).
+`npm audit --omit=dev` reports zero vulnerabilities. Compose smoke with fresh
+volumes in a separate project, from a copy of the repository: passed. Not run:
+live E2E and the live vault flow.

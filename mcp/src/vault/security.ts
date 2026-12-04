@@ -17,7 +17,8 @@ export const challenge = z.string().regex(/^(?:0x)?[0-9a-fA-F]{64}$/);
 export const uint = z.union([z.string().regex(/^(?:\d+n?|0x[0-9a-fA-F]+)$/), z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER)])
   .transform(value => BigInt(typeof value === "string" ? value.replace(/n$/, "") : value))
   .refine(value => value < 2n ** 256n);
-export const wireCall = z.object({ to: address, value: z.string().regex(/^\d+$/).refine(v => BigInt(v) < 2n ** 256n), data: hex }).strict();
+export const uint256 = z.string().regex(/^\d+$/).refine(v => BigInt(v) < 2n ** 256n);
+export const wireCall = z.object({ to: address, value: uint256, data: hex }).strict();
 export type WireCall = z.input<typeof wireCall>;
 
 export const PINNED = {

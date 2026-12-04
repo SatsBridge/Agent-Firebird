@@ -1,0 +1,91 @@
+// The real policygate, server and vault against a fake lnurl2evm.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { createServer } from "../dist/server.js";
+import { createGuard } from "../dist/policy/guard.js";
+import { PagEngine } from "../dist/policy/engine.js";
+import { VaultClient } from "../dist/vault/client.js";
+import { binary, skip } from "./fixtures/binary.mjs";
+import { connect } from "./fixtures/mcp.mjs";
+import { policyDir } from "./fixtures/policy.mjs";
+import { backend, receipt } from "./fixtures/vault.mjs";
+
+const TO = "0x1111111111111111111111111111111111111111";
+const STRANGER = "0x9999999999999999999999999999999999999999";
+const send = (amount, to = TO) => ({ calls: [{ op: "transfer", asset: "native", to, amount }] });
+const DEFAULT = "../policygate.yaml";
+
+async function start(t, edit = policy => policy.replace("recipients: []", `recipients: ["${TO}"]`)) {
+  const paths = await policyDir(t);
+  const policy = await readFile(new URL(DEFAULT, import.meta.url), "utf8");
+  await writeFile(paths.config, edit(policy.replace("/data/policy/audit.jsonl", `${paths.state}/audit.jsonl`)));
+  const server = await backend();
+  const phoenixd = { ...server.phoenixd, listOutgoing: async () => [] };
+  const dataDir = await mkdtemp(`${tmpdir()}/firebird-vault-`);
+  const vault = new VaultClient(phoenixd, { base: server.base, rpc: `${server.base}/rpc`, dataDir, maxFeeSat: 100, timeoutMs: 5000, loginTimeoutMs: 5000 });
+  const guard = await createGuard({ engine: new PagEngine({ binary, config: paths.config }), phoenixd, vault, config: paths.config, stateDir: paths.state });
+  const { call } = await connect(t, () => createServer(phoenixd, vault, guard));
+  t.after(async () => { guard.close(); vault.close(); await server.close(); await rm(dataDir, { recursive: true, force: true }); });
+  const ok = async (name, args) => { const result = await call(name, args); assert.equal(result.error, false, `${name}: ${result.text}`); return JSON.parse(result.text); };
+  const refused = async (name, args) => { const result = await call(name, args); assert.equal(result.error, true, result.text); return JSON.parse(result.text).code; };
+  const prepares = () => server.state.requests.filter(request => request.url === "/prepare").length;
+  const commit = async plan => {
+    server.state.paymentStatus = { status: "none" };
+    server.state.receiptRows = [receipt(plan.userOpHash)];
+    return ok("commit", { accAbstOpK1: plan.accAbstOpK1, waitMs: 0 });
+  };
+  return { ...paths, ...server, call, ok, refused, prepares, commit };
+}
+
+test("the default policy allows no batch, and nothing reaches the backend", { skip }, async t => {
+  const { refused, state } = await start(t, policy => policy);
+  assert.equal(await refused("prepare_batch", send("1")), "recipient_not_allowed");
+  assert.deepEqual([state.requests.length, state.signs, state.payments], [0, 0, 0]);
+});
+
+const holds = async state => JSON.parse(await readFile(`${state}/evm-holds.json`, "utf8")).holds;
+
+test("a listed transfer is prepared, committed, held and replayed without a difference", { skip }, async t => {
+  const { ok, refused, prepares, commit, state: server, dir } = await start(t);
+  const state = `${dir}/state`;
+  assert.equal(await refused("prepare_batch", send("1", STRANGER)), "recipient_not_allowed");
+  assert.equal(await refused("prepare_batch", { calls: [{ to: STRANGER, value: "0", data: "0xdeadbeef" }] }), "raw_disabled");
+  assert.equal(prepares(), 0);
+  const plan = await ok("prepare_batch", send("1000"));
+  assert.deepEqual(plan.calls, [{ to: TO, value: "1000", data: "0x" }]);
+  assert.equal((await commit(plan)).status, "committed");
+  assert.equal(server.payments, 1);
+  assert.deepEqual((await holds(state)).map(hold => [hold.operation, hold.spend]), [[plan.userOpHash.toLowerCase(), { native: "1000" }]]);
+  assert.deepEqual((await ok("get_policy")).evm.spent, { native: "1000" });
+  const log = `${state}/audit.jsonl`;
+  assert.match(await readFile(log, "utf8"), /"data_sha256"/);
+  assert.doesNotMatch(await readFile(log, "utf8"), /"data":"0x/);
+  const replay = JSON.parse(execFileSync(binary, ["replay", "--log", log]).toString());
+  assert.deepEqual([replay.replayed, replay.mismatches, replay.unverifiable], [4, [], []]);
+});
+
+test("a policy tightened after prepare stops the signature and the payment", { skip }, async t => {
+  const { ok, refused, state: server, config, dir } = await start(t);
+  const plan = await ok("prepare_batch", send("1000"));
+  await writeFile(config, (await readFile(config, "utf8")).replace(`recipients: ["${TO}"]`, "recipients: []"));
+  const signs = server.signs;
+  assert.equal(await refused("commit", { accAbstOpK1: plan.accAbstOpK1, waitMs: 0 }), "recipient_not_allowed");
+  assert.deepEqual([server.signs, server.payments], [signs, 0]);
+  await assert.rejects(holds(`${dir}/state`), { code: "ENOENT" });
+});
+
+test("two commits at once cannot pass the daily budget of an asset", { skip }, async t => {
+  const { ok, call, state: server, dir } = await start(t, policy => policy
+    .replace("recipients: []", `recipients: ["${TO}"]`).replace('max_daily: "3000000000000000"', 'max_daily: "1500000000000000"'));
+  const first = await ok("prepare_batch", send("1000000000000000"));
+  const second = await ok("prepare_batch", send("999999999999999"));
+  server.paymentStatus = { status: "none" };
+  const results = await Promise.all([first, second].map(plan => call("commit", { accAbstOpK1: plan.accAbstOpK1, waitMs: 0 })));
+  const refused = results.filter(result => result.error);
+  assert.equal(refused.length, 1, results.map(result => result.text).join("\n"));
+  assert.equal(JSON.parse(refused[0].text).code, "asset_daily_budget");
+  assert.equal((await holds(`${dir}/state`)).length, 1);
+});

@@ -26,13 +26,8 @@ export class Ledger {
   constructor(private readonly file: string, private readonly session: string) {}
 
   async read(now = Date.now()): Promise<Hold[]> {
-    let text: string;
-    try {
-      text = await readFile(this.file, "utf8");
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
-      throw error;
-    }
+    const text = await readOptional(this.file);
+    if (text === undefined) return [];
     return z.object({ holds: z.array(holdSchema) }).parse(JSON.parse(text)).holds
       .filter(hold => hold.status !== "settled" || (hold.settledAt ?? hold.at) > now - DAY_MS);
   }
@@ -70,14 +65,27 @@ export class Ledger {
     if (added?.session === this.session) this.sessionSat += added.sat;
   }
 
-  private async write(holds: Hold[]): Promise<void> {
-    await mkdir(dirname(this.file), { recursive: true, mode: 0o700 });
-    const temporary = `${this.file}.${randomUUID()}.tmp`;
-    try {
-      await writeFile(temporary, JSON.stringify({ holds }), { mode: 0o600, flag: "wx", flush: true });
-      await rename(temporary, this.file);
-    } finally {
-      await rm(temporary, { force: true });
-    }
+  private write(holds: Hold[]): Promise<void> {
+    return writeAtomic(this.file, JSON.stringify({ holds }));
+  }
+}
+
+export async function readOptional(file: string): Promise<string | undefined> {
+  try {
+    return await readFile(file, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
+export async function writeAtomic(file: string, text: string): Promise<void> {
+  await mkdir(dirname(file), { recursive: true, mode: 0o700 });
+  const temporary = `${file}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temporary, text, { mode: 0o600, flag: "wx", flush: true });
+    await rename(temporary, file);
+  } finally {
+    await rm(temporary, { force: true });
   }
 }

@@ -553,6 +553,10 @@ Results, 2026-12-04:
 
 ### Stage 2: EVM vault policy and approval
 
+Status, 2026-12-04: the EVM rules are in the server (`transfer`, lists, asset
+limits, 24-hour permissions, gas caps). Approval through elicitation and the
+Helios snapshot readers are open.
+
 - New MCP analyzer rules for `prepare_batch` and `commit`: target allowlist that
   also checks the ERC-20 recipient or spender, per-asset limits in base units,
   no raw calldata by default, no call to the Safe itself (backlog M4).

@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import { InputError, PaymentFailedError, type PaymentSent, type PhoenixdClient } from "../phoenixd/client.js";
 import type { VaultClient } from "../vault/client.js";
 import { NOT_CONFIGURED, VaultError } from "../vault/lnurl.js";
-import { engineError, loadPolicy, toolMode, type Decision, type Mode, type PolicyEngine } from "./engine.js";
+import { engineError, loadPolicy, toolMode, type Decision, type Mode, type Policy, type PolicyEngine } from "./engine.js";
+import { EvmLedger, evmSpent, type Amounts, type EvmHold } from "./evm-ledger.js";
 import { Ledger, type Hold } from "./ledger.js";
 import { acquireLock } from "./lock.js";
 import { reconcile, restore } from "./restore.js";
@@ -34,9 +35,11 @@ const denied = (d: Decision) => new PolicyDenied(d.code, d.matched_by, d.reason)
 
 const PAPER_CALLS: Record<string, string> = { pay_invoice: "payinvoice", commit: "lnurlauth, payinvoice" };
 
-type Spend = { paymentHash?: string; invoice?: { chain: string; amount_msat: number | null; payment_hash: string } };
+type Spend = { paymentHash?: string; operation?: string; invoice?: { chain: string; amount_msat: number | null; payment_hash: string } };
 type Outcome = { status: string; sat?: number | undefined; paymentId?: string; ledger: "settle" | "release" | "keep" };
 type Taken = { hash: string; before: Hold | undefined };
+type Admitted = { decision: Decision; taken: Taken | undefined; permit: string | undefined; spend: Spend };
+const RAW_CALLS = "Of a raw call only the target and the native value are checked: it can still spend tokens or grant rights.";
 
 export type GuardOptions = {
   engine: PolicyEngine;
@@ -56,13 +59,18 @@ export class PolicyGuard implements Guard {
   private readonly session = randomUUID();
   private readonly ledger: Ledger;
   private readonly paper: Ledger;
+  private readonly evm: EvmLedger;
+  private readonly paperEvm: EvmLedger;
   private readonly active = new Map<string, number>();
+  private readonly signing = new Map<string, { calls: number; before: EvmHold | undefined }>();
   private queue: Promise<unknown> = Promise.resolve();
   private lock: Awaited<ReturnType<typeof acquireLock>>;
 
   constructor(private readonly options: GuardOptions) {
     this.ledger = new Ledger(`${options.stateDir}/holds.json`, this.session);
     this.paper = new Ledger(`${options.stateDir}/paper-holds.json`, this.session);
+    this.evm = new EvmLedger(`${options.stateDir}/evm-holds.json`);
+    this.paperEvm = new EvmLedger(`${options.stateDir}/paper-evm-holds.json`);
   }
 
   async start(): Promise<void> {
@@ -93,7 +101,7 @@ export class PolicyGuard implements Guard {
     }
     const admitted = await this.serialize(() => this.admit(call, args));
     if ("paper" in admitted) return admitted;
-    const { decision, taken, spend } = admitted;
+    const { decision, taken, permit, spend } = admitted;
     const authorize = async () => {
       if (decision.mode !== "paper" && toolMode(await loadPolicy(this.options.config), call.tool) === "paper") {
         throw new PolicyDenied("mode_changed", "", "the policy switched to paper during this call");
@@ -106,7 +114,9 @@ export class PolicyGuard implements Guard {
       failure = { error };
     }
     const outcome = this.outcome(call, spend, result, failure);
-    await this.serialize(() => this.finish(taken, outcome)).catch(() => console.error("A hold could not be updated. It stays as it is."));
+    const failed = () => console.error("A hold could not be updated. It stays as it is.");
+    await this.serialize(() => this.finish(taken, outcome)).catch(failed);
+    await this.serialize(() => this.finishPermit(call, permit)).catch(failed);
     await this.options.engine.record("outcome", {
       decision_id: decision.decision_id, session_id: this.session, tool: call.tool, mode: decision.mode,
       cost_sat: decision.cost_sat, status: outcome.status,
@@ -122,7 +132,7 @@ export class PolicyGuard implements Guard {
     });
   }
 
-  private async admit(call: GuardedCall, args: Record<string, unknown>): Promise<PaperResult | { decision: Decision; taken: Taken | undefined; spend: Spend }> {
+  private async admit(call: GuardedCall, args: Record<string, unknown>): Promise<PaperResult | Admitted> {
     if (call.kind === "spend" && !this.lock?.held()) {
       throw new PolicyDenied("spend_lock", "", "another process holds the spend lock, so this one cannot spend");
     }
@@ -130,7 +140,10 @@ export class PolicyGuard implements Guard {
     const ledger = mode === "paper" ? this.paper : this.ledger;
     let state: Record<string, unknown> = {}, spend: Spend = {};
     if (call.kind === "spend") ({ state, spend } = await this.read(call, args, mode));
-    else if (mode === "observe") state = await this.nodeChain();
+    else {
+      if (mode === "observe") state = await this.nodeChain();
+      if (call.tool === "prepare_batch") state.evm = await this.spentEvm(mode);
+    }
     let decision = await this.decide(call, args, state);
     if (call.kind === "spend" && decision.code !== "engine_error" && (decision.mode === "paper") !== (mode === "paper")) {
       decision = engineError("the policy changed while the call was judged");
@@ -147,7 +160,12 @@ export class PolicyGuard implements Guard {
       ? { paymentHash: hash, tool: call.tool, session: this.session, decisionId: decision.decision_id, sat: decision.cost_sat, status: "open", at: Date.now() }
       : undefined;
 
+    const permit: EvmHold | undefined = spend.operation && decision.evm_spend
+      ? { operation: spend.operation, spend: decision.evm_spend, session: this.session, decisionId: decision.decision_id, at: Date.now() }
+      : undefined;
+
     if (decision.mode === "paper") {
+      if (permit) await this.permit(this.paperEvm, permit);
       if (hold) {
         await ledger.put(hold);
         await ledger.settle(hold.paymentHash, hold.sat);
@@ -156,13 +174,47 @@ export class PolicyGuard implements Guard {
       return { paper: true, decision: "allow", cost_sat: decision.cost_sat, would_call: PAPER_CALLS[call.tool] ?? call.tool };
     }
     if (hold) await ledger.put(hold);
+    let permitted: EvmHold | undefined;
+    try {
+      if (permit) permitted = await this.permit(this.evm, permit);
+    } catch (error) {
+      if (hold) await ledger.restore(hold.paymentHash, before);
+      throw error;
+    }
     if (!await this.options.engine.record("intent", record)) {
+      if (permit) await this.evm.restore(permit.operation, permitted);
       if (hold) await ledger.restore(hold.paymentHash, before);
       throw new PolicyDenied("audit_unavailable", "", "the intent could not be recorded");
     }
     const taken = hash && (hold || (before && before.tool === call.tool && decision.decision === "allow")) ? { hash, before } : undefined;
     if (taken) this.active.set(taken.hash, (this.active.get(taken.hash) ?? 0) + 1);
-    return { decision, taken, spend };
+    if (permit) {
+      const running = this.signing.get(permit.operation);
+      if (running) running.calls++;
+      else this.signing.set(permit.operation, { calls: 1, before: permitted });
+    }
+    return { decision, taken, permit: permit?.operation, spend };
+  }
+
+  private async permit(ledger: EvmLedger, hold: EvmHold): Promise<EvmHold | undefined> {
+    return ledger.put(hold).catch(() => {
+      throw new PolicyDenied("evm_hold_unavailable", "", "the EVM permission could not be saved, so nothing is signed");
+    });
+  }
+
+  private async finishPermit(call: GuardedCall, operation: string | undefined): Promise<void> {
+    const running = operation ? this.signing.get(operation) : undefined;
+    if (!operation || !running || --running.calls) return;
+    this.signing.delete(operation);
+    let batch: { signed: boolean } | undefined;
+    try { batch = this.options.vault?.peek(String(call.args.accAbstOpK1)); } catch { /* Gone: assume that it was signed. */ }
+    if (batch && !batch.signed) await this.evm.restore(operation, running.before);
+  }
+
+  private async spentEvm(mode: Mode, except?: string): Promise<{ spent?: Amounts }> {
+    const ledger = mode === "paper" ? this.paperEvm : this.evm;
+    const holds = await ledger.read().catch(() => undefined);
+    return holds ? { spent: evmSpent(holds, except) } : {};
   }
 
   private async nodeChain(): Promise<Record<string, unknown>> {
@@ -188,7 +240,11 @@ export class PolicyGuard implements Guard {
 
     const holds = await ledger.read().catch(() => undefined);
     const status = hash ? await phoenixd.getOutgoingByHash(hash).then(result => result.status, () => undefined) : undefined;
-    if (batch) state.batch = { fee_paid: batch.paid || status === "succeeded" };
+    if (batch) {
+      state.batch = { fee_paid: batch.paid || status === "succeeded" };
+      spend.operation = batch.userOpHash.toLowerCase();
+      state.evm = { safe: batch.safe, operation: batch.userOpHash, calls: batch.calls, gas: batch.gas, ...await this.spentEvm(mode, spend.operation) };
+    }
     else {
       const known = holds?.find(hold => hold.paymentHash === hash);
       // A payment that is held here may be unknown to Phoenixd for now.
@@ -256,6 +312,20 @@ export class PolicyGuard implements Guard {
       tool_modes: Object.fromEntries(Object.entries(tools).flatMap(([name, tool]) => tool.mode ? [[name, tool.mode]] : [])),
       spend_enabled,
       ...(spent ? { spent, remaining: { session_sat: left(limits.session_budget_sat, spent.session_sat), daily_sat: left(limits.daily_budget_sat, spent.daily_sat) } } : {}),
+      evm: await this.describeEvm(policy, paper),
+    };
+  }
+
+  private async describeEvm({ mcp: { evm } }: Policy, paper: boolean): Promise<unknown> {
+    const { spent } = await this.spentEvm(paper ? "paper" : "enforce");
+    const left = (asset: string, daily: string) => {
+      const rest = BigInt(daily) - BigInt(spent?.[asset.toLowerCase()] ?? 0);
+      return String(rest > 0n ? rest : 0n);
+    };
+    return {
+      ...evm,
+      ...(evm.allow_raw_calls ? { raw_calls: RAW_CALLS } : {}),
+      ...(spent ? { spent, remaining_daily: Object.fromEntries(Object.entries(evm.assets).map(([asset, limits]) => [asset, left(asset, limits.max_daily)])) } : {}),
     };
   }
 }

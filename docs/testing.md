@@ -30,13 +30,16 @@ Use Node 24. The test command compiles TypeScript, then runs
 | `tests/rpc-filter.test.mjs` | The temporary execution RPC filter against a local fake upstream: what it removes, byte-for-byte pass-through, errors without the URL. |
 | `tests/e2e-receipt.test.mjs` | The receipt check that the live E2E uses. |
 | `tests/policy-engine.test.mjs`, `tests/policy-guard.test.mjs`, `tests/policy-edges.test.mjs` | The `policygate` adapter and its failures, modes, holds, budgets, spend lock, restore and `policy-holds`, with a stub binary and a fake Phoenixd. |
+| `tests/evm.test.mjs` | The `transfer` form, the EVM snapshots, the EVM permission journal and the EVM part of `get_policy`, with a stub engine and a fake vault. |
+| `tests/policy-evm-binary.test.mjs` | The real `policygate`, server and vault against a fake lnurl2evm: refusal before the backend, a held transfer, a policy tightened after `prepare_batch`, two commits against one daily budget, `replay`. |
 | `tests/policy-config.test.mjs` | Both policy files name every registered tool. |
 | `tests/policy-binary.test.mjs` | The real `policygate` behind the real server. |
 
-`tests/policy-binary.test.mjs` needs a `policygate` binary. It takes
+`tests/policy-binary.test.mjs` and `tests/policy-evm-binary.test.mjs` need a
+`policygate` binary. They take
 `POLICYGATE_BIN`, then `/usr/local/bin/policygate` (present in the Docker test
 stage), then builds one with Go from the fork sources in `POLICYGATE_SRC`.
-Without any of these its 4 tests are skipped with a message:
+Without any of these the tests of the two binary files are skipped with a message:
 
 ```bash
 POLICYGATE_SRC=../../PolicyApprovalGate npm test
@@ -129,6 +132,9 @@ Pass criteria:
   `descriptionHash`, succeed.
 - `get_policy` shows mode `enforce`, the limits of `mcp/policygate.yaml` and
   `spend_enabled: true`.
+- `get_policy` shows the `evm` section with empty `recipients` and
+  `contracts`, and `spent` as `{}`.
+- `prepare_batch` of a transfer gets `recipient_not_allowed`.
 - `create_invoice` over `max_amount_sat` gets `max_amount`. `pay_invoice` for
   an own invoice over `max_payment_sat` gets `max_payment`, and
   `list_outgoing` stays empty.

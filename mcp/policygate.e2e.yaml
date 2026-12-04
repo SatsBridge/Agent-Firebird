@@ -17,6 +17,23 @@ mcp:
     session_budget_sat: 600
     daily_budget_sat: 2000
   lightning_fee_reserve: {base_sat: 5, ppm: 10000}
+  # EVM calls of the vault. An empty list allows nothing. Quote the addresses.
+  evm:
+    recipients: []  # receive native and tokens
+    contracts: []  # targets of raw calls, used only with allow_raw_calls
+    allow_raw_calls: false
+    # By "native" or a token address, in base units. An asset that is not
+    # listed cannot be moved.
+    assets:
+      native: {max_batch: "1000000000000000", max_daily: "3000000000000000"}
+    gas_caps:
+      call_gas_limit: 5000000
+      verification_gas_limit: 5000000
+      pre_verification_gas: 600000
+      max_fee_per_gas: 50000000000
+      max_priority_fee_per_gas: 10000000000
+      paymaster_verification_gas_limit: 500000
+      paymaster_post_op_gas_limit: 500000
   # Must match the tools that the server registers.
   tools:
     pay_invoice: {kind: spend}

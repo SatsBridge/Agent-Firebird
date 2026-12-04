@@ -143,7 +143,8 @@ test("an unreadable history or holds file leaves the sum out of the snapshot", a
 });
 
 function fakeVault() {
-  const batch = { paymentHash: HASH, feeSat: 10, paid: false, attempted: false };
+  const batch = { paymentHash: HASH, feeSat: 10, paid: false, attempted: false, signed: false,
+    safe: `0x${"33".repeat(20)}`, userOpHash: `0x${"aa".repeat(32)}`, calls: [], gas: {} };
   return { batch, peek: () => ({ ...batch }) };
 }
 
