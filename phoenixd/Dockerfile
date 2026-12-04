@@ -18,7 +18,7 @@ FROM --platform=$BUILDPLATFORM ${BUILD_IMAGE} AS build
 ARG TARGETARCH
 ARG PHOENIXD_REPO=https://github.com/SatsBridge/phoenixd.git
 # Branch firebird: upstream v0.9.3 + FIREBIRD.md.
-ARG PHOENIXD_COMMIT=f4ca6b897155f30ea6b3efc95638edbad60b5aa3
+ARG PHOENIXD_COMMIT=41596e01d9d7fa6ab00077b5a67356eec287fd58
 RUN apt-get update \
     && apt-get install -y --no-install-recommends git \
     && rm -rf /var/lib/apt/lists/*
