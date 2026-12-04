@@ -1,7 +1,7 @@
 # Policy engine plan: PolicyApprovalGate in the MCP service
 
 Date: 2026-12-03. Status: stage 0 done on 2026-12-04; stage 1 steps 1.1 to 1.7
-done, rollout (5.15) open.
+done, rollout (5.15) done on 2026-12-04 except sending the upstream issue.
 Revision 2: stage 1 adds PolicyApprovalGate itself to the `mcp` service
 (revision 1 ported only its model to TypeScript).
 Revision 3: stage 0 (HTTP transport) added before stage 1; stage 1 sections are now 5.x.
@@ -531,6 +531,24 @@ Each step is one commit and ends with its tests passing.
 5. Send the upstream issue with the measured results.
 6. Extract the learnings to `.claude/learnings.md`. Stage 1 is done only after this step.
 
+Results, 2026-12-04:
+
+- Live log: 7 decisions (5 `create_invoice`, 2 `pay_invoice`), 6 allow, 1 deny
+  (`max_payment`). `replay` found no mismatch.
+- `backtest` of the live log (first 2 payment decisions): `max_payment_sat: 200`
+  turns the one deny into allow; `12`, or budgets of `120`, change nothing. The
+  log is too small to tune from, so the limits stay.
+- `paper` trial on a separate Compose project with an empty wallet: write tools
+  did not run; `pay_invoice` got `allow` (paper, 3 times), `max_payment`,
+  `session_budget` and `duplicate_hash`; no outgoing payment; `replay` of 9
+  decisions found no mismatch.
+- `backtest` of the paper log under an `enforce` config lists every record whose
+  mode differs as changed, also when the decision is the same.
+- `policygate evaluate` for `pay_invoice` in the `mcp` container, 200 runs on 20
+  cores: p50 4.3 ms, p95 14.1 ms, max 24.4 ms. The target is p95 below 50 ms.
+- M1 and M2 are closed in the security review.
+- The upstream issue is drafted and not sent. It needs the owner's consent.
+
 ## 6. Later stages
 
 ### Stage 2: EVM vault policy and approval
@@ -582,12 +600,15 @@ section 5.3, D2), `ask` → `deny` in stage 1 (D1), no separate paper limits (D4
 audit logs kept indefinitely by default (D5), HTTP transport first as stage 0 (section 4).
 The decisions are in the [security review](mcp-security-review.md#policy-engine-decisions-2026-12-03).
 
+Confirmed by the owner 2026-12-04 (choices of step 1.6): `policy-holds release`
+takes the spend lock, so it works only while `mcp` is stopped; the paper daily
+spend counts only paper holds; the server's own deny codes are `spend_lock`,
+`mode_changed` and `audit_unavailable`.
+
 Open:
 
 - Engine: a Go fork of PAG is built. A TypeScript port as a second engine stays
   open (stage 3).
-- `policy-holds release` takes the spend lock, so it works only while `mcp` is
-  stopped (chosen in step 1.6, not confirmed by the owner).
 - Login substitution (proposal, not agreed): today a login signature over any
   `k1` is usable as a Safe owner signature. The backend would add `nonce` to the
   login LNURL with `k1 = sha256("login" || nonce)`, and `mcp` or Phoenixd would

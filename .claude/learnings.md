@@ -69,3 +69,17 @@
   the numeric `USER 1000:1000`.
 - `gh repo clone` gives an HTTPS remote, and push fails (no helper). This host
   uses SSH: `git remote set-url origin git@github.com:<org>/<repo>.git`.
+
+## 2026-12-04 - Policy engine rollout
+- The `mcp` container root is read-only, `/tmp` too. Use `/dev/shm` for scratch
+  files; `policygate evaluate --tool-input /dev/stdin` fails under
+  `docker compose exec`.
+- Paper trial without touching the running stack: a second Compose project with
+  an extra file that mounts a `mode: paper` copy of `policygate.yaml` on
+  `/etc/firebird/policygate.yaml`. Invoices to judge can come from any testnet3
+  wallet.
+- `backtest` counts a mode difference as a changed decision. To compare limits,
+  keep the mode of the candidate equal to the recorded one.
+- Tuning limits needs a log of normal sessions; a few smoke calls do not do it.
+- `docker inspect` shows container arguments, including passwords passed there.
+  Filter the format (`--format`) to the fields you need.
