@@ -144,7 +144,7 @@ image, no new service.
 | Sessions | Stateful sessions with `Mcp-Session-Id`. Each session gets its own `McpServer` from `createServer`. |
 | Shared objects | The Phoenixd client, the vault client and (stage 1) the guard are created once per process and shared by all sessions. |
 | Vault close | **Change required.** Today `createServer` sets `server.server.onclose = () => vault.close()`. With many sessions, the first session that closes would close the vault for all sessions. Close the vault on process shutdown only. |
-| Shutdown | On `SIGTERM`, stop new requests, wait up to 10 s for calls in progress, then close. A payment in progress keeps its unknown-outcome handling. |
+| Shutdown | On `SIGTERM`, stop new requests and wait for payments in progress, then close. `commit` can wait 60 s plus the payment, so the wait limit is 120 s and Compose sets `stop_grace_period` above it. Other calls get 10 s. |
 | Errors | Transport errors go to stderr without request bodies. |
 
 Client configuration (README):
@@ -223,7 +223,7 @@ PAG format (YAML, `config_version`, strict) with the new `mcp:` section.
 
 ```yaml
 config_version: 1
-mode: observe                  # enforce | observe | paper
+mode: enforce                  # enforce | observe | paper
 audit:
   enabled: true
   path: /data/policy/audit.jsonl
@@ -238,14 +238,8 @@ mcp:
     session_budget_sat: 300
     daily_budget_sat: 1000
   lightning_fee_reserve: { base_sat: 5, ppm: 10000 }
-  on_chain: { vbytes_reserve: 400, max_feerate_sat_vb: 10 }
   tools:
     pay_invoice: { kind: spend }
-    pay_offer: { kind: spend }
-    pay_lightning_address: { kind: spend, allowed_domains: [testnet.phoenixwallet.me] }
-    pay_on_chain: { kind: spend }
-    bump_fee: { kind: spend }
-    lnurl_auth: { kind: spend, allowed_hosts: [satsbridge.com] }
     commit: { kind: spend, max_fee_sat: 100 }
     create_invoice: { kind: write, max_amount_sat: 5000, require_amount: true }
     create_offer: { kind: write, max_amount_sat: 5000 }
@@ -262,18 +256,19 @@ not reviewed values for real funds.
 
 | Value | `policygate.yaml` (default) | `policygate.e2e.yaml` (live E2E) | Why |
 |---|---|---|---|
-| `max_payment_sat` | 100 | 3 000 | E2E pays 1–10 sat over Lightning and 2 000 sat on chain. The on-chain cost is 2 000 + 2 sat/vB × 400 vB = 2 800 sat. |
-| `session_budget_sat` | 300 | 6 000 | E2E reserves about 100 sat for Lightning, 2 800 sat on chain and 2 000 sat for `bump_fee` (5 sat/vB × 400 vB). |
-| `daily_budget_sat` | 1 000 | 10 000 | Two E2E runs per day. |
+| `max_payment_sat` | 100 | 100 | E2E pays 1–10 sat over Lightning. |
+| `session_budget_sat` | 300 | 600 | E2E reserves about 100 sat for Lightning. |
+| `daily_budget_sat` | 1 000 | 2 000 | Two E2E runs per day. |
 | `lightning_fee_reserve` | 5 sat + 1 % | same | Measured routing fee: 4 sat for a 10 sat payment. |
-| `max_feerate_sat_vb` | 10 | 10 | E2E uses 2 and 5 sat/vB. |
 | `create_invoice`, `create_offer` `max_amount_sat` | 5 000 | 5 000 | A large incoming payment can make Phoenixd buy liquidity (24 439 sat measured for one channel open). |
 | `commit` `max_fee_sat` | 100 | 100 | A batch fee was 14 sat in the reference measurements. `VAULT_MAX_FEE_SAT` (5 000) stays as a second ceiling. |
 
-The default config denies `pay_on_chain` of the E2E amount. This is correct:
-the on-chain E2E phase uses the E2E config. `ask_above_sat` is not set in either
-config, because in stage 1 it would only be a second, lower limit (decision D1).
-The unit tests cover it.
+First release: the only spend tools are `pay_invoice` and the fee payment of
+`commit`, under one daily budget for the whole wallet. The owner may still defer
+daily budgets. `pay_offer`, `pay_lightning_address`, `pay_on_chain` and
+`bump_fee` are removed from the server in this stage; `lnurl_auth` is already
+removed (`b9cfb12`). `ask_above_sat` is not set, because in stage 1 it would only
+be a second, lower limit (decision D1). The unit tests cover it.
 
 Rules:
 
@@ -281,12 +276,9 @@ Rules:
   not register is a config error. The server sends its tool list in the first
   call's snapshot, and PAG compares it with the config.
 - A config error: spend and write tools deny with `source: policy_error`. Read tools run.
-- A list that is present but empty allows nothing (`lnurl_auth.allowed_hosts: []`).
+- A list that is present but empty allows nothing.
 - `ask_above_sat`: in stage 1, `ask` becomes `deny`, as upstream PAG does for a
   host that cannot ask. So it acts as a lower limit.
-- `on_chain.vbytes_reserve`: the mining fee is not known before the transaction
-  exists. The guard reserves `feerate × vbytes_reserve`. Live E2E measured about
-  154 vB (splice-out) and 203 vB (CPFP child).
 - `policy_hash` is the SHA-256 of the config file. PAG keeps a copy at
   `/data/policy/configs/<hash>.yaml`, so that `replay` finds the config of any decision.
 
@@ -334,12 +326,7 @@ Step 1.5 measures it. The target is below 50 ms at the 95th percentile.
 | `vault_status`, `get_vault_balance`, `get_receipts` | write | 0 | Allow. The vault client already pins the login host. |
 | `prepare_batch` | write | 0 | Allow (existing vault checks). EVM rules come in stage 2. |
 | `pay_invoice` | spend | amount + Lightning fee reserve | Invariants, budgets, `ask_above_sat`. |
-| `pay_offer` | spend | amount + Lightning fee reserve | Invariants, budgets. |
-| `pay_lightning_address` | spend | amount + Lightning fee reserve | `allowed_domains` (if present), budgets. |
-| `pay_on_chain` | spend | amount + `feerate × vbytes_reserve` | Address network, `max_feerate_sat_vb`, budgets. |
-| `bump_fee` | spend | `feerate × vbytes_reserve` | `max_feerate_sat_vb`, budgets. |
-| `lnurl_auth` | spend | 0 | LNURL form, host rules, `allowed_hosts`. |
-| `commit` | spend | batch fee + Lightning fee reserve | `max_fee_sat`, budgets. The server reads the fee from the prepared batch (new `vault.peek(k1)`). |
+| `commit` | spend | batch fee + Lightning fee reserve; 0 for a batch whose fee is paid | `max_fee_sat`, budgets. The server reads the fee and payment hash from the prepared batch (new `vault.peek(k1)`). |
 
 ### 5.6 Decision order in the MCP analyzer
 
@@ -360,14 +347,10 @@ In Go, in `internal/mcppolicy/`. No config value can turn them off.
 
 | Code | Rule |
 |---|---|
-| `chain_mismatch` | The invoice or offer chain must equal the node chain. |
-| `amount_unknown` | A spend must have a known amount: from the invoice or offer, or from `amountSat`. |
+| `chain_mismatch` | The invoice chain must equal the node chain. |
+| `amount_unknown` | A spend must have a known amount: from the invoice, or from `amountSat`. |
 | `amount_override` | An invoice with its own amount takes no `amountSat`. (Today the tool accepts both.) |
-| `duplicate_hash` | The payment status must be `none` or `failed`. `pending` or `succeeded` → deny. |
-| `unreconciled` | A hold with an unknown outcome is open for the same offer, address and amount → deny until it is reconciled. `pay_offer` and `pay_lightning_address` have no hash before payment, so this replaces `duplicate_hash` for them. |
-| `address_network` | A `pay_on_chain` address must be for the node chain (testnet3: `tb1`, `m`, `n`, `2`). |
-| `lnurl_form` | `lnurl_auth` accepts only LUD-04 bech32 or LUD-17 `keyauth://`. Then `https`, `tag=login` and a 64-hex `k1`. PAG decodes the LNURL itself; it does not trust a decoded value from the snapshot. |
-| `lnurl_host` | No IP literal, `localhost`, single-label name (for example `phoenixd`), `.local` or `.internal`. |
+| `duplicate_hash` | `pay_invoice`: the payment status must be `none` or `failed`. `commit` is exempt, because a repeated call only fetches the receipt; its hold is keyed by the payment hash. |
 | `snapshot_missing` | A spend tool with no snapshot, or with a snapshot that lacks a field that a rule needs → deny. |
 | `observe_on_mainnet` | On a mainnet node, `observe` acts as `enforce`. |
 
@@ -379,10 +362,16 @@ The server adds one more invariant, because only it writes the audit intent:
 | Mode | Decision | Tool runs | Ledger | Record `source` |
 |---|---|---|---|---|
 | `enforce` | Applied | Only on allow | Real holds | `<source>` |
-| `observe` (upstream) | Recorded, not applied | Always | Real holds, real spend | `observe:<source>` |
-| `paper` (fork) | Applied | Spend tools: never. Read and write tools: yes. | Paper holds, separate file | `paper:<source>` |
+| `observe` (upstream) | Recorded, not applied | Always. **Real money moves, limits do not stop it.** | Real holds, real spend | `observe:<source>` |
+| `paper` (fork) | Applied | Nothing that signs, pays or creates an invoice | Paper holds, separate file | `paper:<source>` |
+
+`enforce` is the default. The mode is checked again before each signature and payment.
 
 Paper mode:
+
+- `write` tools are judged by their effects: `create_invoice`, `create_offer`,
+  `prepare_batch`, `vault_status`, `get_vault_balance` and `get_receipts` can sign
+  a login or create an invoice, so they do not run.
 
 - A spend tool returns `{"paper": true, "decision": "allow", "cost_sat": …, "would_call": "payinvoice", …}`.
   The words "paper: no funds moved" are the first line of the text.
@@ -396,34 +385,39 @@ Paper mode:
 
 After stage 0, one long-lived process serves all HTTP sessions, and the budgets
 are in memory in that process (the reference's `SpendLedger`). PAG is stateless.
-The holds file and the lock stay, for three reasons:
+The holds file and the lock stay, for two reasons:
 
 - An unknown-outcome hold must survive a restart.
-- The operator CLI (`policy-holds`) runs in a second process.
-- In development, a stdio process (`docker compose exec`) can run beside the HTTP server.
+- The operator CLI (`policy-holds`) runs in a second process (see open questions).
 
 The file is the durable copy. The process reads it at startup and writes each
 change under the lock.
 
 - State directory: `/data/policy/` on the `vault_data` volume.
-- Lock: `mkdir /data/policy/lock` (atomic) with PID and time. Stale after 30 s.
-- For each spend: read the Phoenixd snapshot → lock → read the holds file →
-  add `spent` and `held` to the snapshot → run PAG → write the hold → unlock →
-  call the tool. Inside the lock there are only file operations and the PAG process.
+- Lock: one spending process. It takes an exclusive lock at startup and keeps it until it exits, with no stale timeout. A second process (for example stdio beside HTTP) cannot spend.
+- For each spend: read the Phoenixd snapshot → serialize in the process → read the holds file →
+  add `spent` and `held` to the snapshot → run PAG → write the hold → call the tool.
 - Holds file `/data/policy/holds.json`: entries `open`, `unknown` or `settled`.
   A settled entry stays for 24 h with its payment hash or payment ID.
 - Daily spend = Phoenixd history for 24 h + settled holds that are not in the
   history + open and unknown holds. The settled holds cover a payment that
   settles after the history read. The history time filter uses `completedAt`,
   and a pending payment has none, so the holds file covers pending payments.
-- **Do not copy the reference's subtype exclusion list as it is.** In Firebird,
-  `pay_on_chain` is a `splice_out` and `bump_fee` is a `splice_cpfp`. Count them.
+- **Do not copy the reference's subtype exclusion list as it is.** Earlier
+  `splice_out` and `splice_cpfp` payments in the history are spend. Count them.
   Do not count `auto_liquidity` and `manual_liquidity`. Count a missing or new subtype.
-- Session budget: per MCP session (`Mcp-Session-Id`) in HTTP mode, per process in stdio mode. In memory.
-- Hold life cycle: `commit` on a known result. `release` on a definite failure
-  (`PaymentFailedError`, `OnChainRefusedError`, or `InputError` before any request).
-  **Keep** on `PaymentUnknownError` or any other error after a request. At each
-  decision, the server checks open holds that have a hash against `getOutgoingByHash`.
+- The wallet daily budget is the protection: it holds across sessions, processes
+  and restarts. The session budget is not a protection, because an agent can open
+  a new session.
+- Every hold has the payment hash. Prepared batches are lost on restart, so a
+  hold is reconciled by hash only.
+- Hold life cycle: the outcome comes from the result, not only from exceptions.
+  `vault.commit` returns `payment_unknown` and `payment_failed` as normal results:
+  `payment_failed` releases, `payment_unknown` keeps, a paid fee commits. For
+  `pay_invoice`: release on a definite failure (`PaymentFailedError`, or
+  `InputError` before any request), keep on `PaymentUnknownError` or any other
+  error after a request. A missing record after a timeout does not release a hold.
+  At each decision, the server checks open holds against `getOutgoingByHash`.
 - Operator commands for holds are in `policy-holds` (a small server CLI), never MCP tools.
 
 ### 5.10 Audit
@@ -437,9 +431,11 @@ PAG writes every record, so the file has one writer, one lock and one format.
   `decision`, `reason`, `matched_by`. For MCP calls, `command` holds the argument
   digest. New optional fields: `record`, `decision_id`, `session`, `mode`, `code`,
   `policy_hash`, `cost_sat`, `input`, `snapshot`, `status`.
-- `command_mode: hash` hashes the invoice, offer and payer note, and the `k1` of
-  an LNURL. Addresses and amounts stay in plain text. Never a preimage, password,
-  signature or full invoice.
+- `command_mode: hash` hashes the invoice and payer note. Amounts stay in plain
+  text. Never a preimage, password, signature or full invoice.
+- `input` and `snapshot` hold only the normalized fields that a decision reads
+  (amounts, chain, payment hash and status, spent and held sums, clock), so that
+  `replay` can repeat the decision without the invoice.
 - Upstream rules stay: file mode `0600`, no symlink follow, cross-process lock.
 - Retention: indefinite by default (decision D5). `max_bytes: 0` turns off
   upstream rotation, which would delete the oldest file. No fork change is necessary.
@@ -459,7 +455,7 @@ PAG subcommands. They make no Phoenixd call. Run them with
 |---|---|
 | `check-config` (upstream) | Validates the config, including the `mcp:` section. |
 | `evaluate --tool T --tool-input FILE` | One decision. Dry run. |
-| `replay --log FILE` | Runs every recorded decision again with its recorded config (by hash) and snapshot. Every decision must be identical. A regression test after a fork change. |
+| `replay --log FILE` | Runs every recorded decision again with its recorded config (by hash) and snapshot. Every decision must be identical. A regression test after a fork change. It starts from the normalized record, so it does not test invoice parsing. |
 | `backtest --log FILE --config candidate.yaml` | Runs the recorded inputs in order with a candidate config. Computes the budgets again from the candidate's own allows. Prints counts by decision and code, sat spent, and every changed decision. |
 | `report --log FILE` | Totals by tool, decision, code and day. |
 
@@ -476,7 +472,8 @@ is unknown. The backtest counts its full reserved cost.
 - Tool descriptions and server instructions: remove "without spending limits or
   approval rules". Say that an operator policy checks each spend.
 - `index.ts`: start the guard and run `restore` before the first tool call.
-- `vault/client.ts`: `peek(k1)` returns the fee and payment hash of a prepared batch.
+- `vault/client.ts`: `peek(k1)` returns the fee, payment hash and paid state of a prepared batch.
+- `server.ts`, `phoenixd/client.ts`: remove `pay_offer`, `pay_lightning_address`, `pay_on_chain`, `bump_fee`.
 - `Dockerfile`, `docker-compose.yml`: section 5.2. The `e2e` runner gets its own
   config with limits above the test amounts, and a `tmpfs` at `/data/policy`
   (its root file system is read-only and it has no volume).
@@ -495,17 +492,19 @@ present, else skipped with a message):
 
 - Every registered tool has a config entry.
 - Engine errors (no output, bad JSON, timeout, exit 1) → deny.
-- Modes: `observe` runs the tool; `paper` sends zero spend requests to the fake
+- Modes: `observe` runs the tool; `paper` sends no spend, signature or invoice request to the fake Phoenixd and writes `status: paper`.
   Phoenixd and writes `status: paper`.
 - Budget race: two child processes, each tries a payment that fits alone. Exactly one passes.
+- `commit` results `payment_failed` and `payment_unknown` release and keep the hold. A repeated `commit` after payment costs 0.
+- Shutdown waits for a payment in progress.
 - `PaymentUnknownError` keeps the hold. A retry with the same hash gives `duplicate_hash`.
 - Intent record failure → deny and release.
 - Coverage stays at or above the current level (99.36% lines, 94.55% branches).
 
 Compose smoke: the binary in the image, the config mount, `check-config`,
-`observe` mode, the audit file with mode `0600`, `get_policy`.
+`enforce` mode, the audit file with mode `0600`, `get_policy`.
 
-Live E2E: in `enforce` mode with the E2E config. All current payments pass.
+Live E2E: in `enforce` mode with the E2E config, cut down to `pay_invoice` and receiving.
 One payment over `max_payment_sat` gets `deny`, and `list_outgoing` shows no new payment.
 
 ### 5.14 Work steps
@@ -518,16 +517,16 @@ Each step is one commit and ends with its tests passing.
 | 1.2 | fork | `hook.go` input fields, host `mcp`, never defer, `allow`. |
 | 1.3 | fork | `mcp:` config section, `mode: paper`, tool table, invariants, limits. |
 | 1.4 | fork | Audit fields, `record`, `evaluate --tool-input`, `replay`, `backtest`, `report`. |
-| 1.5 | Firebird | Dockerfile stage, Compose context and mount, `policygate.yaml` (`observe`). Measure the call time. |
+| 1.5 | Firebird | Remove the four payment tools. Dockerfile stage, Compose context and mount, `policygate.yaml` (`enforce`). Measure the call time. |
 | 1.6 | Firebird | `PagEngine`, snapshot readers, holds, lock, restore, guard, `get_policy`, descriptions. |
 | 1.7 | Firebird | Docs, Compose smoke, live E2E. |
 
 ### 5.15 Rollout
 
-1. Ship step 1.7 with `mode: observe` on testnet. Run the live E2E and normal sessions.
+1. Ship step 1.7 with `mode: enforce` on testnet. Run the live E2E and normal sessions.
 2. Read `policygate report`. Tune limits with `backtest` on the recorded log.
 3. Use `paper` mode for agent trials that need no real spend.
-4. Change to `enforce`. Run the live E2E again. Close M1 and M2 in the security review.
+4. Close M1 and M2 in the security review.
 5. Send the upstream issue with the measured results.
 6. Extract the learnings to `.claude/learnings.md`. Stage 1 is done only after this step.
 
@@ -541,6 +540,9 @@ Each step is one commit and ends with its tests passing.
   Port the logic of the reference's `calls.ts`, `risk.ts` and `token-call.ts` to Go.
   Do not take its defaults: there, an empty target list now means allow all.
   Here, an empty list means allow nothing.
+- The vault has only raw CALL today: add a `transfer` operation before the "no
+  raw calldata" default.
+- Gas caps come from the config and are checked before signing.
 - Snapshot readers for verified EVM state from the
   [Helios verification plan](helios-verification-plan.md).
 - `ask` through MCP elicitation when the client declares the capability.
@@ -579,4 +581,11 @@ section 5.3, D2), `ask` → `deny` in stage 1 (D1), no separate paper limits (D4
 audit logs kept indefinitely by default (D5), HTTP transport first as stage 0 (section 4).
 The decisions are in the [security review](mcp-security-review.md#policy-engine-decisions-2026-12-03).
 
-Open: none.
+Open:
+
+- Engine: a Go fork of PAG, as written here, or a TypeScript port. Not decided.
+- How `policy-holds` changes holds while the server keeps the lock.
+- Login substitution (proposal, not agreed): today a login signature over any
+  `k1` is usable as a Safe owner signature. The backend would add `nonce` to the
+  login LNURL with `k1 = sha256("login" || nonce)`, and `mcp` or Phoenixd would
+  check it before signing. This needs a backend change.

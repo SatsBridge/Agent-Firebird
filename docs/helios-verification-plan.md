@@ -45,6 +45,8 @@ expect has one of these causes:
 |---|---|---|
 | Our server signed a call to the Safe itself | `prepare_batch` with `to` = Safe and `enableModule`, `swapOwner`, `setGuard`, `setFallbackHandler` or `changeThreshold`. Step 1 of this plan prevents it (done). | 1 |
 | A bug in our checks | A wrong calldata comparison | 1 |
+| The key is used outside the MCP | A direct Phoenixd `/lnurlauth` call with the password from the host (H3) | 1, by state only, not by movement of funds |
+| A login signature used as an owner signature (also `lnurl_auth` before `b9cfb12`) | A hostile backend sends an operation hash as the login `k1` | 1, by state only |
 | The backend reports a wrong `deployed` value | Factory data on a deployed Safe: the operation reverts and the Lightning fee is lost | 2 |
 | The backend reports a wrong result | Success for an operation that failed or never happened | 3 |
 | The batch moves more than the Safe holds | The operation reverts and the fee is lost | 4 |
@@ -59,11 +61,11 @@ Stage 2 of the policy plan uses the same results as snapshot fields.
 
 | Rule | Detail |
 |---|---|
-| RPC identity | At startup, `web3_clientVersion` must name Helios. If not, the vault does not start, unless `VAULT_ALLOW_UNVERIFIED_RPC=true`. With that flag, every result carries `verified: false`. |
+| RPC identity | At startup, `web3_clientVersion` must name Helios. If not, the vault does not start, unless `VAULT_ALLOW_UNVERIFIED_RPC=true`. With that flag, every result carries `verified: false`. This is a configuration check, not a protection: the RPC names itself. |
 | Freshness | The latest block must be at most 5 minutes old. If not: `evm_state_stale`. The README notes that the Helios head can stop. |
 | One block per check | Read the latest block number once. Read every value of one check at that block, so that the values agree. |
 | Block tags | Safe state, `deployed` and balance: the latest verified head (about 50 s behind). Receipt finality: the finalized block (about 13 min behind). |
-| Fail closed | `prepare_batch` and `commit` deny when a check cannot run. `get_receipts` returns the receipt with `verified: false` and the reason. |
+| Fail closed | The default. `prepare_batch` and `commit` deny when a check cannot run, so Helios lag or an outage stops the vault. There is no unverified fallback. `get_receipts` returns the receipt with `verified: false` and the reason. |
 | Errors | Fixed messages as `VaultError`. No upstream bodies. Timeout 15 s, no retry, as today. |
 | Audit | Each `commit.intent` record gets the block number and the results of the checks. |
 
@@ -124,6 +126,9 @@ have the block yet), `finalized`, and `mismatch` with the field name.
 - A mismatch is an error: the tool text says so, and the vault audit gets
   `receipt_mismatch`. The `get_receipts` description no longer says "not
   independently verified" for verified rows.
+- Helios serves receipts only for the last 8191 blocks (about 27 hours). Older
+  rows get the status `out_of_window`, not `pending`.
+- `get_receipts` verifies at most 20 rows per call, newest first, within 60 s in total.
 - This uses the logs in the verified receipt. `eth_getLogs` is not necessary.
 
 ### 5.4 Balance in `prepare_batch`
@@ -131,15 +136,22 @@ have the block yet), `finalized`, and `mismatch` with the field name.
 - Native value: the sum of `value` over all calls must be at most
   `eth_getBalance(safe)`. This also works for a Safe that is not deployed yet
   (funds at its future address).
-- ERC-20: for each call that decodes exactly as `transfer` or `transferFrom`
+- ERC-20: for each call that decodes exactly as `transfer`, or `transferFrom` with `from` = Safe
   (canonical encoding, as in the reference's `token-call.ts`), the sum per token
   must be at most `balanceOf(safe)` through `eth_call` at the same block.
   Other calldata is not checked here.
+- This is a conservative heuristic. A swap or a deposit inside the batch followed
+  by a transfer gives a false denial. It does not protect against chain changes or
+  parallel operations.
+- It reserves nothing: two prepared batches can each pass alone, and the second
+  loses its fee. Accepted for now.
 - Gas needs no ETH: every operation has a paymaster (`security.ts` refuses a zero paymaster).
 - A failure denies with `insufficient_balance` and the token. `commit` checks it again,
   because the balance can go down between the two calls.
 
 ## 6. Step 1: no call to the Safe itself
+
+Done in `87a8db4`.
 
 This is a small change in `vault/security.ts` call validation, and it comes first:
 a call whose `to` is the Safe address is denied (`self_call`), after the login and
@@ -184,8 +196,8 @@ Live (Sepolia through Helios, no funds):
 
 | Step | Content | Done when |
 |---|---|---|
-| 0 | Spike with Helios 0.12.1 on Sepolia: `web3_clientVersion` value; `eth_getStorageAt` support; logs in `eth_getTransactionReceipt`; `getModulesPaginated` through `eth_call`; measure the latest and finalized lag; read the SafeProxy runtime code hash from a deployed proxy and compare it with `PROXY_CODE`. | Results recorded in the security review. A method that Helios does not support changes this plan before step 2. |
-| 1 | `self_call` invariant | Unit tests pass. |
+| 0 | Spike with Helios 0.12.1 on Sepolia: `web3_clientVersion` value; `eth_getStorageAt` support; logs in `eth_getTransactionReceipt`; `getModulesPaginated` through `eth_call`; measure the latest and finalized lag; the receipt window; read the SafeProxy runtime code hash from a deployed proxy and compare it with `PROXY_CODE`. | Results recorded in the security review. A method that Helios does not support changes this plan before step 2. |
+| 1 | `self_call` invariant | Done (`87a8db4`). |
 | 2 | `ChainVerifier` with identity, head, freshness, one-block reads | Unit tests pass. |
 | 3 | 5.2 `deployed` and 5.1 Safe state in `prepare` and `commit` | Unit tests pass. |
 | 4 | 5.4 balance | Unit tests pass. |
