@@ -30,8 +30,9 @@ Use Node 24. The test command compiles TypeScript, then runs
 | `tests/rpc-filter.test.mjs` | The temporary execution RPC filter against a local fake upstream: what it removes, byte-for-byte pass-through, errors without the URL. |
 | `tests/e2e-receipt.test.mjs` | The receipt check that the live E2E uses. |
 | `tests/policy-engine.test.mjs`, `tests/policy-guard.test.mjs`, `tests/policy-edges.test.mjs` | The `policygate` adapter and its failures, modes, holds, budgets, spend lock, restore and `policy-holds`, with a stub binary and a fake Phoenixd. |
+| `tests/approval.test.mjs` | Approval with a fake client of the 2026-07-28 revision and a stub engine: accept, decline, cancel, a late, repeated or unknown answer, a changed operation, a client that cannot be asked, `paper` and `observe`. |
 | `tests/evm.test.mjs` | The `transfer` form, the EVM snapshots, the EVM permission journal and the EVM part of `get_policy`, with a stub engine and a fake vault. |
-| `tests/policy-evm-binary.test.mjs` | The real `policygate`, server and vault against a fake lnurl2evm: refusal before the backend, a held transfer, a policy tightened after `prepare_batch`, two commits against one daily budget, `replay`. |
+| `tests/policy-evm-binary.test.mjs` | The real `policygate`, server and vault against a fake lnurl2evm: refusal before the backend, a held transfer, a policy tightened after `prepare_batch`, two commits against one daily budget, a batch above `ask_above`, `replay`. |
 | `tests/policy-config.test.mjs` | Both policy files name every registered tool. |
 | `tests/policy-binary.test.mjs` | The real `policygate` behind the real server. |
 

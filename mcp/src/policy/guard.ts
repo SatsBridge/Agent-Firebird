@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { InputError, PaymentFailedError, type PaymentSent, type PhoenixdClient } from "../phoenixd/client.js";
 import type { VaultClient } from "../vault/client.js";
+import { APPROVAL_MS, ApprovalNeeded, Questions, type Approval } from "./approval.js";
 import { NOT_CONFIGURED, VaultError } from "../vault/lnurl.js";
-import { engineError, loadPolicy, toolMode, type Decision, type Mode, type Policy, type PolicyEngine } from "./engine.js";
+import { engineError, loadPolicy, toolMode, type Decision, type EngineRecord, type Mode, type Policy, type PolicyEngine } from "./engine.js";
 import { EvmLedger, evmSpent, type Amounts, type EvmHold } from "./evm-ledger.js";
 import { Ledger, type Hold } from "./ledger.js";
 import { acquireLock } from "./lock.js";
@@ -10,7 +11,7 @@ import { reconcile, restore } from "./restore.js";
 import { dailySpend, heldSpend, history, normalizeInvoice } from "./snapshot.js";
 
 export type Kind = "read" | "write" | "spend";
-export type GuardedCall = { tool: string; kind: Kind; args: Record<string, unknown>; tools: string[] };
+export type GuardedCall = { tool: string; kind: Kind; args: Record<string, unknown>; tools: string[]; approval?: Approval };
 export type Context = {
   /** The arguments as judged. */
   args: Record<string, unknown>;
@@ -18,7 +19,7 @@ export type Context = {
   /** Call before each signature and payment: the policy may have changed. */
   authorize: () => Promise<void>;
 };
-export type PaperResult = { paper: true; decision: "allow"; cost_sat: number; would_call: string };
+export type PaperResult = { paper: true; decision: "allow" | "ask"; cost_sat: number; would_call: string };
 
 export interface Guard {
   run(call: GuardedCall, work: (context: Context) => Promise<unknown>): Promise<unknown>;
@@ -47,6 +48,7 @@ export type GuardOptions = {
   vault?: VaultClient | undefined;
   config: string;
   stateDir: string;
+  approvalMs?: number | undefined;
 };
 
 export async function createGuard(options: GuardOptions): Promise<PolicyGuard> {
@@ -63,6 +65,7 @@ export class PolicyGuard implements Guard {
   private readonly paperEvm: EvmLedger;
   private readonly active = new Map<string, number>();
   private readonly signing = new Map<string, { calls: number; before: EvmHold | undefined }>();
+  private readonly questions: Questions;
   private queue: Promise<unknown> = Promise.resolve();
   private lock: Awaited<ReturnType<typeof acquireLock>>;
 
@@ -71,6 +74,7 @@ export class PolicyGuard implements Guard {
     this.paper = new Ledger(`${options.stateDir}/paper-holds.json`, this.session);
     this.evm = new EvmLedger(`${options.stateDir}/evm-holds.json`);
     this.paperEvm = new EvmLedger(`${options.stateDir}/paper-evm-holds.json`);
+    this.questions = new Questions(options.approvalMs ?? APPROVAL_MS);
   }
 
   async start(): Promise<void> {
@@ -99,7 +103,8 @@ export class PolicyGuard implements Guard {
       if (decision.decision !== "allow" && decision.mode !== "observe") throw denied(decision);
       return work({ args, decisionId: decision.decision_id, authorize: async () => {} });
     }
-    const admitted = await this.serialize(() => this.admit(call, args));
+    const approved = call.approval?.answer ? await this.agreed(call.tool, call.approval.answer) : undefined;
+    const admitted = await this.serialize(() => this.admit(call, args, approved));
     if ("paper" in admitted) return admitted;
     const { decision, taken, permit, spend } = admitted;
     const authorize = async () => {
@@ -132,7 +137,23 @@ export class PolicyGuard implements Guard {
     });
   }
 
-  private async admit(call: GuardedCall, args: Record<string, unknown>): Promise<PaperResult | Admitted> {
+  private async agreed(tool: string, answer: NonNullable<Approval["answer"]>): Promise<string> {
+    const asked = this.questions.take(answer.state);
+    if (asked && asked.tool === tool && answer.accepted && !asked.late) return asked.digest;
+    if (asked) await this.options.engine.record("outcome", { ...asked.record, status: "approval_declined" });
+    throw new PolicyDenied("approval_declined", asked?.matchedBy ?? "", "the user did not approve the spend in time, so nothing was signed or paid");
+  }
+
+  private async ask(call: GuardedCall, decision: Decision, record: EngineRecord): Promise<never> {
+    if (!call.approval?.available || !decision.approval) {
+      await this.options.engine.record("outcome", { ...record, status: "approval_unavailable" });
+      throw new PolicyDenied("approval_unavailable", decision.matched_by, `${decision.reason}, and this client cannot ask the user`);
+    }
+    const { digest, question } = decision.approval;
+    throw new ApprovalNeeded(question, this.questions.add({ tool: call.tool, digest, matchedBy: decision.matched_by, record }));
+  }
+
+  private async admit(call: GuardedCall, args: Record<string, unknown>, approved: string | undefined): Promise<PaperResult | Admitted> {
     if (call.kind === "spend" && !this.lock?.held()) {
       throw new PolicyDenied("spend_lock", "", "another process holds the spend lock, so this one cannot spend");
     }
@@ -144,13 +165,17 @@ export class PolicyGuard implements Guard {
       if (mode === "observe") state = await this.nodeChain();
       if (call.tool === "prepare_batch") state.evm = await this.spentEvm(mode);
     }
+    if (approved) state.approved = approved;
     let decision = await this.decide(call, args, state);
     if (call.kind === "spend" && decision.code !== "engine_error" && (decision.mode === "paper") !== (mode === "paper")) {
       decision = engineError("the policy changed while the call was judged");
     }
-    if (decision.code === "engine_error" || (decision.decision !== "allow" && decision.mode !== "observe")) throw denied(decision);
-
     const record = { decision_id: decision.decision_id, session_id: this.session, tool: call.tool, mode: decision.mode, cost_sat: decision.cost_sat };
+    // Paper simulates a yes.
+    const asks = decision.decision === "ask" && call.kind === "spend";
+    if (asks && decision.mode === "enforce") return this.ask(call, decision, record);
+    if (decision.code === "engine_error" || (decision.decision !== "allow" && decision.mode !== "observe" && !(asks && decision.mode === "paper"))) throw denied(decision);
+
     const hash = spend.paymentHash;
     const before = call.kind === "spend" && hash ? (await ledger.read()).find(hold => hold.paymentHash === hash) : undefined;
     const hold: Hold | undefined = call.kind === "spend" && hash && decision.cost_sat > 0
@@ -171,7 +196,7 @@ export class PolicyGuard implements Guard {
         await ledger.settle(hold.paymentHash, hold.sat);
       }
       await this.options.engine.record("outcome", { ...record, status: "paper" });
-      return { paper: true, decision: "allow", cost_sat: decision.cost_sat, would_call: PAPER_CALLS[call.tool] ?? call.tool };
+      return { paper: true, decision: asks ? "ask" : "allow", cost_sat: decision.cost_sat, would_call: PAPER_CALLS[call.tool] ?? call.tool };
     }
     if (hold) await ledger.put(hold);
     let permitted: EvmHold | undefined;

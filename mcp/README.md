@@ -35,7 +35,8 @@ Tool hints have three levels. Read tools are read-only. `create_invoice`,
 `create_offer`, `prepare_batch` and the vault tools that only sign a login to
 the pinned backend are not read-only and not destructive. `pay_invoice` and
 `commit` are destructive. The server instructions ask the client to get
-approval before a destructive call. These are hints; the limits are in the
+approval before a destructive call. These are hints (an operator can also make
+the server [ask the user](#approval)); the limits are in the
 [operator policy](#operator-policy).
 
 ## Usage
@@ -91,7 +92,7 @@ A call to the Safe itself is always refused. `prepare_batch` checks every rule
 but the gas caps, before the backend is asked, and reserves nothing. `commit`
 checks everything again, with the gas of the prepared operation, before it
 signs or pays; a repeated `commit` whose fee is paid signs nothing and is not
-judged by these rules. `ask` rules are refusals: the server cannot ask yet.
+judged by these rules.
 
 `max_daily` bounds the sum of the operations whose signature was requested in
 the last 24 hours. It does not bound what executes in a day: a signed operation
@@ -100,6 +101,37 @@ can stay valid longer. These sums are in `/data/policy/evm-holds.json`
 before the signature. A row is removed early only if no signature was
 requested. A failed payment or a failed signer keeps it. `policy-holds` does
 not list or release these rows.
+
+### Approval
+
+Two optional rules ask the user instead of deciding. Neither is set by default.
+
+| Key | Asks |
+|---|---|
+| `limits.ask_above_sat` | `pay_invoice` of a larger amount. |
+| `evm.assets.<asset>.ask_above` | `commit` of a batch that moves more of the asset, in base units. |
+
+A question comes only after every rule that refuses, so an agreement lifts no
+limit. `prepare_batch` never asks. The question is an MCP form elicitation with
+one box; it names the action, the recipients, the assets, the amounts in base
+units and the fee, and no text of a counterparty. Nothing is held, signed or
+paid while it is open. After a yes the call is judged again with the current
+state and policy; if the operation changed, the user is asked again. A question
+waits 120 s and does not outlive a restart.
+
+The server asks only over the 2026-07-28 protocol revision, which Claude Code
+uses, and only a client that declares form elicitation. Any other client gets
+`approval_unavailable`. A client without a user, such as `claude -p`, cancels
+the question.
+
+**This is a dialog, not a boundary.** The client, or a hook in it, can answer by
+itself. The protection is the limits.
+
+The audit log records the ask (`approval: requested`) and the allow after the
+yes (`approval: granted`); a refusal is an outcome `approval_declined` or
+`approval_unavailable`. In `paper` the ask is recorded, no question is put and
+the result says `decision: ask`. In `observe` the ask is recorded and the call
+runs.
 
 ### Modes
 
@@ -120,7 +152,8 @@ A refused call is an MCP error with `{code, matched_by, reason}`.
 | `max_payment`, `max_fee`, `max_amount` | Over the limit for one payment, batch fee, or invoice or offer amount. |
 | `amount_required` | The policy requires `amountSat`. |
 | `session_budget`, `daily_budget` | The cost does not fit the remaining budget. |
-| `ask_above` | Over `ask_above_sat` (not set by default). The server cannot ask, so it refuses. |
+| `approval_unavailable` | A rule asks for approval, and the client cannot show the question. |
+| `approval_declined` | The user did not agree within 120 s: declined, cancelled, too late or an unknown answer. |
 | `chain_mismatch` | The invoice is for another chain than the node. |
 | `amount_unknown`, `amount_override` | No known amount, or `amountSat` for an invoice that states one. |
 | `duplicate_hash` | The payment hash already has a payment that is not `failed`. |

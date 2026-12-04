@@ -521,3 +521,30 @@ Verified on 2026-12-04: unit and MCP tests, 336 pass with the real
 `npm audit --omit=dev` reports zero vulnerabilities. Compose smoke with fresh
 volumes in a separate project, from a copy of the repository: passed. Not run:
 live E2E and the live vault flow.
+
+## Approval of spends, 2026-12-04
+
+`policygate` (fork commit `96919d9`) can answer `ask` for a payment over
+`ask_above_sat` or a batch over `ask_above` of an asset; the server puts the
+question to the user through MCP elicitation. See
+[approval](../mcp/README.md#approval). This replaces the statement above that
+`ask` rules are refusals.
+
+Accepted limits:
+
+- An approval is an answer of the client. The client or a hook in it can answer
+  by itself; the limits are the control.
+- Only clients of the 2026-07-28 revision are asked.
+- Neither threshold is set by default.
+
+Client check: Claude Code 2.1.336 uses the 2026-07-28 revision over HTTP and
+stdio and declares form elicitation; `claude -p` cancels the question.
+
+Verified on 2026-12-04: unit and MCP tests, 358 pass with the real
+`policygate` in the Docker test stage (99.48% lines, 96.37% branches).
+`npm audit --omit=dev` reports zero vulnerabilities. Compose smoke with fresh
+volumes in a separate project, from a copy of the repository: passed, `replay`
+without differences. In the same stack, with `ask_above_sat: 1`, a
+`pay_invoice` of `claude -p` ended in `approval_declined`; the log holds the ask
+and the refusal. Not run: the dialog of an interactive client, live E2E and the
+live vault flow.

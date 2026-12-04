@@ -8,12 +8,13 @@ import { createGuard } from "../dist/policy/guard.js";
 import { PagEngine } from "../dist/policy/engine.js";
 import { binary, skip } from "./fixtures/binary.mjs";
 import { connect } from "./fixtures/mcp.mjs";
+import { connectModern } from "./fixtures/modern.mjs";
 import { HASH, fakePhoenixd, policyDir } from "./fixtures/policy.mjs";
 
-async function start(t, mode = "enforce") {
+async function start(t, mode = "enforce", edit = policy => policy) {
   const paths = await policyDir(t);
   const policy = await readFile(new URL("../policygate.yaml", import.meta.url), "utf8");
-  await writeFile(paths.config, policy.replace(/^mode: enforce/m, `mode: ${mode}`).replace("/data/policy/audit.jsonl", `${paths.state}/audit.jsonl`));
+  await writeFile(paths.config, edit(policy).replace(/^mode: enforce/m, `mode: ${mode}`).replace("/data/policy/audit.jsonl", `${paths.state}/audit.jsonl`));
   const phoenixd = fakePhoenixd();
   const forbidden = [];
   for (const name of ["createInvoice", "createOffer", "lnurlAuth"]) phoenixd[name] = async () => { forbidden.push(name); return {}; };
@@ -21,7 +22,8 @@ async function start(t, mode = "enforce") {
   t.after(() => guard.close());
   const { call } = await connect(t, () => createServer(phoenixd, undefined, guard));
   const records = async () => (await readFile(`${paths.state}/audit.jsonl`, "utf8")).trim().split("\n").map(JSON.parse);
-  return { ...paths, phoenixd, forbidden, call, records };
+  const modern = () => connectModern(t, () => createServer(phoenixd, undefined, guard));
+  return { ...paths, phoenixd, forbidden, call, records, modern };
 }
 
 test("enforce: pays within the limits, denies above, and keeps the audit private", { skip }, async t => {
@@ -73,4 +75,18 @@ test("a policy that cannot be used still lets read tools run", { skip }, async t
   assert.equal((await call("get_info")).error, false);
   assert.equal(JSON.parse((await call("pay_invoice", { invoice: "lntb1qqq" })).text).code, "policy_error");
   assert.equal(phoenixd.state.pays.length, 0);
+});
+
+test("a payment above ask_above_sat is paid only after the user agreed", { skip }, async t => {
+  const { phoenixd, modern, records } = await start(t, "enforce", policy => policy.replace("max_payment_sat: 100", "max_payment_sat: 100\n    ask_above_sat: 1"));
+  const { call, reply } = await modern();
+  const args = { invoice: "lntb1qqq" };
+  const question = await call("pay_invoice", args);
+  assert.match(question.asked.message, /^The agent wants to pay a Lightning invoice \(testnet3\)\.\nAmount: 10 sat\./);
+  assert.equal(phoenixd.state.pays.length, 0);
+  const paid = await reply("pay_invoice", args, question);
+  assert.equal(paid.error, false, paid.text);
+  assert.equal(phoenixd.state.pays.length, 1);
+  assert.deepEqual((await records()).map(record => [record.record, record.approval ?? record.status ?? ""]),
+    [["decision", "requested"], ["decision", "granted"], ["intent", ""], ["outcome", "succeeded"]]);
 });

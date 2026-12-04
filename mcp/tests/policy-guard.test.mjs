@@ -52,7 +52,7 @@ test("a denied spend does not run and leaves no hold", async t => {
   engine.answer = { decision: "deny", mode: "enforce", code: "max_payment", matched_by: "mcp.limits.max_payment_sat=100", reason: "over", cost_sat: 16 };
   await assert.rejects(send(), { code: "max_payment", matchedBy: "mcp.limits.max_payment_sat=100" });
   engine.answer = { ...engine.answer, decision: "ask" };
-  await assert.rejects(send(), { code: "max_payment" });
+  await assert.rejects(send(), { code: "approval_unavailable" });
   assert.equal(phoenixd.state.pays.length, 0);
   assert.equal((await guard.describe()).spent.held_sat, 0);
 });

@@ -10,6 +10,7 @@ import { PagEngine } from "../dist/policy/engine.js";
 import { VaultClient } from "../dist/vault/client.js";
 import { binary, skip } from "./fixtures/binary.mjs";
 import { connect } from "./fixtures/mcp.mjs";
+import { connectModern } from "./fixtures/modern.mjs";
 import { policyDir } from "./fixtures/policy.mjs";
 import { backend, receipt } from "./fixtures/vault.mjs";
 
@@ -37,7 +38,8 @@ async function start(t, edit = policy => policy.replace("recipients: []", `recip
     server.state.receiptRows = [receipt(plan.userOpHash)];
     return ok("commit", { accAbstOpK1: plan.accAbstOpK1, waitMs: 0 });
   };
-  return { ...paths, ...server, call, ok, refused, prepares, commit };
+  const modern = () => connectModern(t, () => createServer(phoenixd, vault, guard));
+  return { ...paths, ...server, call, ok, refused, prepares, commit, modern };
 }
 
 test("the default policy allows no batch, and nothing reaches the backend", { skip }, async t => {
@@ -88,4 +90,27 @@ test("two commits at once cannot pass the daily budget of an asset", { skip }, a
   assert.equal(refused.length, 1, results.map(result => result.text).join("\n"));
   assert.equal(JSON.parse(refused[0].text).code, "asset_daily_budget");
   assert.equal((await holds(`${dir}/state`)).length, 1);
+});
+
+test("a batch above ask_above is committed only after the user agreed", { skip }, async t => {
+  const { ok, modern, state: server, dir } = await start(t, policy => policy
+    .replace("recipients: []", `recipients: ["${TO}"]`).replace('max_daily: "3000000000000000"', 'max_daily: "3000000000000000", ask_above: "999"'));
+  const plan = await ok("prepare_batch", send("1000"));
+  const { call, reply } = await modern();
+  server.paymentStatus = { status: "none" };
+  server.receiptRows = [receipt(plan.userOpHash)];
+  const args = { accAbstOpK1: plan.accAbstOpK1, waitMs: 0 };
+  const signs = server.signs;
+  const question = await call("commit", args);
+  assert.match(question.asked.message, new RegExp(`1\\. send 1000 of native to ${TO}\nBatch fee: `));
+  assert.deepEqual([server.signs, server.payments], [signs, 0]);
+  const done = await reply("commit", args, question);
+  assert.equal(done.error, false, done.text);
+  assert.equal(JSON.parse(done.text).status, "committed");
+  assert.equal(server.payments, 1);
+  assert.equal((await holds(`${dir}/state`)).length, 1);
+  const log = `${dir}/state/audit.jsonl`;
+  assert.match(await readFile(log, "utf8"), /"approval":"granted"/);
+  const replay = JSON.parse(execFileSync(binary, ["replay", "--log", log]).toString());
+  assert.deepEqual([replay.mismatches, replay.unverifiable], [[], []]);
 });

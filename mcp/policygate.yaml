@@ -16,6 +16,7 @@ mcp:
     max_payment_sat: 100
     session_budget_sat: 300
     daily_budget_sat: 1000
+    # ask_above_sat: 50  # a larger pay_invoice asks the user
   lightning_fee_reserve: {base_sat: 5, ppm: 10000}
   # EVM calls of the vault. An empty list allows nothing. Quote the addresses.
   evm:
@@ -23,7 +24,8 @@ mcp:
     contracts: []  # targets of raw calls, used only with allow_raw_calls
     allow_raw_calls: false
     # By "native" or a token address, in base units. An asset that is not
-    # listed cannot be moved.
+    # listed cannot be moved. With ask_above, a commit of a batch that moves
+    # more asks the user.
     assets:
       native: {max_batch: "1000000000000000", max_daily: "3000000000000000"}
     gas_caps:

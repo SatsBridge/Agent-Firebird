@@ -18,6 +18,7 @@ const decisionSchema = z.object({
   cost_sat: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
   decision_id: z.string().regex(/^[A-Za-z0-9_-]{0,64}$/),
   evm_spend: z.record(z.string(), z.string().regex(/^\d+$/)).optional(),
+  approval: z.object({ digest: z.string().regex(/^[0-9a-f]{64}$/), question: z.string().min(1).max(8192) }).optional(),
 });
 export type Decision = z.infer<typeof decisionSchema>;
 
@@ -94,7 +95,7 @@ const evmSchema = z.object({
   recipients: z.array(z.string()),
   contracts: z.array(z.string()),
   allow_raw_calls: z.boolean(),
-  assets: z.record(z.string(), z.object({ max_batch: units, max_daily: units })),
+  assets: z.record(z.string(), z.object({ max_batch: units, max_daily: units, ask_above: units.optional() })),
   gas_caps: z.record(z.string(), sum),
 });
 
