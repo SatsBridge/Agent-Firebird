@@ -35,6 +35,7 @@ Use Node 24. The test command compiles TypeScript, then runs
 | `tests/approval.test.mjs` | Approval with a fake client of the 2026-07-28 revision and a stub engine: accept, decline, cancel, a late, repeated or unknown answer, a changed operation, a client that cannot be asked, `paper` and `observe`. |
 | `tests/evm.test.mjs` | The `transfer` form, the EVM snapshots, the EVM permission journal and the EVM part of `get_policy`, with a stub engine and a fake vault. |
 | `tests/policy-evm-binary.test.mjs` | The real `policygate`, server and vault against a fake lnurl2evm: refusal before the backend, a held transfer, a policy tightened after `prepare_batch`, two commits against one daily budget, a batch above `ask_above`, `replay`. |
+| `tests/swap.test.mjs`, `tests/swap-binary.test.mjs` | Swap calldata against the vectors shared with the policy engine, quotes against a fake Helios, and swaps through the real `policygate`: refusals, quotes again at `commit`, holds, `replay`. |
 | `tests/vault-balance.test.mjs`, `tests/policy-balance.test.mjs` | The balances read through Helios (one block, failures, hangs) and when the guard reads them. |
 | `tests/tokens.test.mjs`, `tests/vault-holdings.test.mjs` | The token registry and `get_vault_balance`: one block, the set of tokens, error rows, a hanging token, a broken registry and no read of `symbol`. |
 | `tests/policy-config.test.mjs` | Both policy files name every registered tool. |
@@ -131,7 +132,7 @@ Pass criteria:
   or with a wrong one, the answer is 401.
 - `ss -ltn` shows the published ports on `127.0.0.1` only.
 - `docker compose exec -T mcp node dist/index.js` still answers over stdio.
-- `tools/list` returns 22 tools. Without `SATSBRIDGE_URL`, `vault_status`
+- `tools/list` returns 23 tools. Without `SATSBRIDGE_URL`, `vault_status`
   answers that the vault is not configured.
 - Read tools work on the new wallet: `get_info` (chain `testnet3`),
   `get_balance`, `get_swap_in_address`, `list_outgoing`, `list_incoming`
@@ -144,6 +145,11 @@ Pass criteria:
 - `get_policy` shows the `evm` section with empty `recipients` and
   `contracts`, and `spent` as `{}`.
 - `prepare_batch` of a transfer gets `recipient_not_allowed`.
+- Without `SATSBRIDGE_URL`, `prepare_swap` answers that the vault is not
+  configured, and `get_policy` shows no `swaps`.
+- Inside `mcp`, `planSwap` of `dist/vault/swap.js` against `http://helios:8545`
+  quotes USDC to WETH and native to USDC, and answers `no_swap_route` for a
+  token without a pool. Nothing is signed.
 - `create_invoice` over `max_amount_sat` gets `max_amount`. `pay_invoice` for
   an own invoice over `max_payment_sat` gets `max_payment`, and
   `list_outgoing` stays empty.
@@ -201,7 +207,17 @@ threshold 2; invalid input exits 1 before the key is opened.
 ## 6. Live vault flow
 
 Needs a reachable lnurl2evm testnet3 deployment (`SATSBRIDGE_INSTANCE=sepolia`)
-and Sepolia ETH. Follow the README steps. Not run yet.
+and Sepolia ETH. Follow the README steps.
+
+Swaps, each spend only with the consent of the owner, with the `swaps` of
+`mcp/policygate.e2e.yaml` (run on 2026-12-04):
+
+| # | Step | Pass criteria |
+|---|---|---|
+| 1 | `prepare_swap` USDC to WETH, no `commit` | Three calls, `minimumOut` under `expectedOut`. |
+| 2 | The same with `min_rate` raised above the quote | `swap_rate_below_floor`; nothing is prepared. |
+| 3 | `commit` of a USDC to WETH swap | `committed`; `get_vault_balance` shows at least `minimumOut` more WETH; the router allowance of USDC is 0. |
+| 4 | `commit` of a native to USDC swap | `committed`; USDC grew by at least `minimumOut`. |
 
 ## Recovery after a failed live run
 

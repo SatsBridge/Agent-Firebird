@@ -3,6 +3,8 @@ import { loadTokens, tokensPath } from "../tokens.js";
 import { InputError, PaymentFailedError, type PaymentSent, type PhoenixdClient } from "../phoenixd/client.js";
 import type { ChainBalances } from "../vault/chain.js";
 import type { VaultClient } from "../vault/client.js";
+import { DEFAULT_SLIPPAGE_BPS, swapsOf, type SnapshotQuote, type SwapPlan, type SwapRequest } from "../vault/swap.js";
+import type { WireCall } from "../vault/security.js";
 import { APPROVAL_MS, ApprovalNeeded, Questions, type Approval } from "./approval.js";
 import { NOT_CONFIGURED, VaultError } from "../vault/lnurl.js";
 import { engineError, loadPolicy, toolMode, type Decision, type EngineRecord, type Mode, type Policy, type PolicyEngine } from "./engine.js";
@@ -20,6 +22,8 @@ export type Context = {
   decisionId: string;
   /** Call before each signature and payment: the policy may have changed. */
   authorize: () => Promise<void>;
+  /** The swap of prepare_swap, as judged. */
+  plan?: SwapPlan | undefined;
 };
 export type PaperResult = { paper: true; decision: "allow" | "ask"; cost_sat: number; would_call: string };
 
@@ -41,6 +45,7 @@ const PAPER_CALLS: Record<string, string> = { pay_invoice: "payinvoice", commit:
 type Spend = { paymentHash?: string; operation?: string; invoice?: { chain: string; amount_msat: number | null; payment_hash: string } };
 type Outcome = { status: string; sat?: number | undefined; paymentId?: string; ledger: "settle" | "release" | "keep" };
 type Taken = { hash: string; before: Hold | undefined };
+type Chain = { balances?: ChainBalances | undefined; quotes?: SnapshotQuote[] | undefined; plan?: SwapPlan | undefined };
 type Admitted = { decision: Decision; taken: Taken | undefined; permit: string | undefined; spend: Spend };
 const BALANCE_RULE = "A batch that moves more than the Safe holds, by Helios, is denied (insufficient_balance). A heuristic: what the batch brings in does not count, nothing is reserved between batches, and gas is paid by the paymaster.";
 const RAW_CALLS = "Of a raw call only the target and the native value are checked: it can still spend tokens or grant rights.";
@@ -109,7 +114,9 @@ export class PolicyGuard implements Guard {
     }
     const approved = call.approval?.answer ? await this.agreed(call.tool, call.approval.answer) : undefined;
     // Read outside the queue: Helios may be slow, and nothing is reserved against a balance.
-    const chain = await this.chainBalances(call.tool, args);
+    const plan = call.tool === "prepare_swap" ? await this.planSwap(args) : undefined;
+    const [balances, quotes] = await Promise.all([this.chainBalances(call.tool, args, plan), this.swapQuotes(call.tool, args)]);
+    const chain: Chain = { balances, quotes: plan?.quotes ?? quotes, plan };
     const admitted = await this.serialize(() => this.admit(call, args, approved, chain));
     if ("paper" in admitted) return admitted;
     const { decision, taken, permit, spend } = admitted;
@@ -120,7 +127,7 @@ export class PolicyGuard implements Guard {
     };
     let result: unknown, failure: { error: unknown } | undefined;
     try {
-      result = await work({ args, decisionId: decision.decision_id, authorize });
+      result = await work({ args, decisionId: decision.decision_id, authorize, plan });
     } catch (error) {
       failure = { error };
     }
@@ -159,10 +166,33 @@ export class PolicyGuard implements Guard {
     throw new ApprovalNeeded(question, this.questions.add({ tool: call.tool, digest, matchedBy: decision.matched_by, record }));
   }
 
-  // prepare_batch has a Safe only after a login; no login is signed for a balance.
-  private async chainBalances(tool: string, args: Record<string, unknown>): Promise<ChainBalances | undefined> {
+  private async planSwap(args: Record<string, unknown>): Promise<SwapPlan> {
     const { vault, config } = this.options;
+    if (!vault) throw new VaultError(NOT_CONFIGURED);
+    const request = args as SwapRequest;
+    const ceiling = (await loadPolicy(config))?.mcp.evm.swaps?.max_slippage_bps ?? DEFAULT_SLIPPAGE_BPS;
+    return vault.planSwap(request, request.slippageBps ?? Math.min(DEFAULT_SLIPPAGE_BPS, ceiling));
+  }
+
+  // A swap of a batch is judged against a fresh quote, also at commit.
+  private async swapQuotes(tool: string, args: Record<string, unknown>): Promise<SnapshotQuote[] | undefined> {
+    const { vault } = this.options;
     if (!vault || (tool !== "prepare_batch" && tool !== "commit")) return undefined;
+    try {
+      const batch = tool === "commit" ? vault.peek(String(args.accAbstOpK1)) : undefined;
+      if (batch?.paid) return undefined;
+      const swaps = swapsOf(batch ? batch.calls : args.calls as WireCall[]);
+      return swaps.length ? await vault.quotes(swaps) : undefined;
+    } catch {
+      // The policy then refuses a swap that has no quote.
+      return undefined;
+    }
+  }
+
+  // prepare_batch has a Safe only after a login; no login is signed for a balance.
+  private async chainBalances(tool: string, args: Record<string, unknown>, plan: SwapPlan | undefined): Promise<ChainBalances | undefined> {
+    const { vault, config } = this.options;
+    if (!vault || (tool !== "prepare_batch" && tool !== "prepare_swap" && tool !== "commit")) return undefined;
     try {
       let safe: string | undefined, calls: readonly { to: string }[];
       if (tool === "commit") {
@@ -171,7 +201,7 @@ export class PolicyGuard implements Guard {
         ({ safe, calls } = batch);
       } else {
         safe = vault.session.current?.address;
-        calls = args.calls as { to: string }[];
+        calls = plan?.calls ?? args.calls as { to: string }[];
       }
       if (!safe) return undefined;
       const targets = new Set(calls.map(call => call.to.toLowerCase()));
@@ -183,7 +213,7 @@ export class PolicyGuard implements Guard {
     }
   }
 
-  private async admit(call: GuardedCall, args: Record<string, unknown>, approved: string | undefined, chain: ChainBalances | undefined): Promise<PaperResult | Admitted> {
+  private async admit(call: GuardedCall, args: Record<string, unknown>, approved: string | undefined, { balances, quotes, plan }: Chain): Promise<PaperResult | Admitted> {
     if (call.kind === "spend" && !this.lock?.held()) {
       throw new PolicyDenied("spend_lock", "", "another process holds the spend lock, so this one cannot spend");
     }
@@ -193,9 +223,9 @@ export class PolicyGuard implements Guard {
     if (call.kind === "spend") ({ state, spend } = await this.read(call, args, mode));
     else {
       if (mode === "observe") state = await this.nodeChain();
-      if (call.tool === "prepare_batch") state.evm = { ...await this.spentEvm(mode), ...(chain ? { chain } : {}) };
+      if (call.tool === "prepare_batch" || call.tool === "prepare_swap") state.evm = { ...await this.spentEvm(mode), ...(plan ? { calls: plan.calls } : {}) };
     }
-    if (call.tool === "commit" && chain) state.evm = { ...state.evm as object, chain };
+    if (state.evm) state.evm = { ...state.evm as object, ...(balances ? { chain: balances } : {}), ...(quotes?.length ? { quotes } : {}) };
     if (approved) state.approved = approved;
     let decision = await this.decide(call, args, state);
     if (call.kind === "spend" && decision.code !== "engine_error" && (decision.mode === "paper") !== (mode === "paper")) {

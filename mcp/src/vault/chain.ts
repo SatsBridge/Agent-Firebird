@@ -29,6 +29,7 @@ export type Verification = { verified: boolean | "pending" | "out_of_window"; fi
 const unavailable = () => new VaultError("The chain could not be read through Helios (evm_state_unavailable).");
 const reasonOf = (error: unknown) => (error instanceof VaultError ? error : unavailable()).message;
 class TimedOut extends Error {}
+export type Client = ReturnType<ChainVerifier["client"]>;
 
 async function within<T>(ms: number, work: Promise<T>): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -41,7 +42,7 @@ export class ChainVerifier {
   constructor(private readonly rpc: string, private readonly limits: { checkMs?: number; receiptsMs?: number } = {}) {}
 
   private get checkMs(): number { return this.limits.checkMs ?? 30_000; }
-  private client(timeout: number) {
+  client(timeout: number) {
     return createPublicClient({ chain: sepolia, transport: http(this.rpc, { timeout, retryCount: 0 }) });
   }
   // A configuration check, not a protection: the RPC names itself.
@@ -52,6 +53,15 @@ export class ChainVerifier {
     const block = await client.getBlock({ blockTag: "latest" });
     if (Date.now() / 1000 - Number(block.timestamp) > MAX_HEAD_AGE_S) throw new VaultError("The latest Helios block is older than 5 minutes (evm_state_stale).");
     return { client, number: block.number, time: Number(block.timestamp) };
+  }
+
+  /** Runs `work` at one fresh block under one deadline. A failed read is evm_state_unavailable. */
+  async atHead<T>(work: (client: Client, blockNumber: bigint) => Promise<T>): Promise<T> {
+    try {
+      return await within(this.checkMs, this.head().then(({ client, number }) => work(client, number)));
+    } catch (error) {
+      throw error instanceof VaultError ? error : unavailable();
+    }
   }
 
   /** The state of a Safe at one fresh block. Without `owners`, any two owners pass. */

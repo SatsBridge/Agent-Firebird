@@ -42,7 +42,7 @@ HELIOS_EXECUTION_RPC=https://your-provider/key scripts/init-secrets.sh
 
 ## Phoenixd MCP
 
-The MCP service has 22 tools: 16 wallet tools, five vault tools and `get_policy`.
+The MCP service has 23 tools: 16 wallet tools, six vault tools and `get_policy`.
 
 | Group | Tools |
 |---|---|
@@ -52,7 +52,7 @@ The MCP service has 22 tools: 16 wallet tools, five vault tools and `get_policy`
 | Inspect | `decode_invoice`, `decode_offer` |
 | Pay | `pay_invoice` |
 | Status and history | `get_incoming_by_hash`, `get_outgoing_by_hash`, `get_outgoing_by_id`, `list_incoming`, `list_outgoing` |
-| Vault | `vault_status`, `get_vault_balance`, `prepare_batch`, `commit`, `get_receipts` |
+| Vault | `vault_status`, `get_vault_balance`, `prepare_batch`, `prepare_swap`, `commit`, `get_receipts` |
 
 An [operator policy](#operator-policy) checks each call and limits each spend.
 Anyone who has the MCP token has authority to spend within those limits.

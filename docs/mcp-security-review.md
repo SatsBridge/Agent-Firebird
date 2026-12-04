@@ -599,3 +599,56 @@ Accepted limits:
 
 The USDC and WETH entries were checked on 2026-12-04 against the Circle and
 Uniswap address lists and through Helios (code, symbol, decimals).
+
+## Swaps, 2026-12-04
+
+New tool `prepare_swap` and, in `policygate` (fork commit `33b6244`), a swap
+class for Uniswap v3 on Sepolia. See [swaps](../mcp/README.md#swaps).
+
+| Risk | Control |
+|---|---|
+| The agent builds hostile calldata | The server builds it; the policy rebuilds it from the parsed fields and compares byte for byte, also for hand-built batches. |
+| Another call to the router (before: possible with raw calls on) | `router_call_forbidden`, whatever the raw settings. |
+| Leftover rights or native coin on the router | `approve` exactly `amountIn` and `approve(0)` after it, or `refundETH`. |
+| Output sent elsewhere | The recipient is fixed to the caller, the Safe. |
+| Weak or stale floor | A fresh Helios quote at `prepare` and at `commit`, `max_slippage_bps`, `min_rate`, a deadline of at most 20 minutes. |
+| Volume | `max_batch`, `max_daily` and `ask_above` of the input asset. |
+
+Accepted limits:
+
+- Without a price source the quote is from the same pool: only the static
+  `min_rate` guards against a bad pool.
+- Helios proves state; `latest` is optimistic and about a minute behind.
+- Public mempool: sandwiching is bounded by the floor. A revert still spends
+  the fee.
+- The quote reads of one call are not rate limited; up to 20 swaps of a batch
+  are quoted at once.
+- A receipt does not prove the received amount.
+
+Server-side review of the change: the new inputs are two addresses, a decimal
+amount and a bounded integer, all strict schemas; no key, credential or URL is
+added; the quoter and router are constants; a failed or unknown quote error
+cancels the plan, and at `commit` leaves no quote, which the policy refuses.
+
+Verified on 2026-12-04: unit and MCP tests, 461 pass with the real
+`policygate` in the Docker test stage (99.56% lines, 96.77% branches).
+`npm audit --omit=dev` reports zero vulnerabilities. Compose smoke with fresh
+volumes in a separate project, from a copy of the repository: passed, with
+quotes through the real Helios.
+
+The calls of the server ran once on a local anvil fork of Sepolia, without
+keys or spends: both input kinds executed on the real router, the output
+reached the caller, and the router allowance and the router balance were 0
+afterwards. **Partial fill is not verified by execution:** every input that the
+fork could process was consumed in full, and a larger one did not finish. The
+cleanup calls rest on the pool and router code.
+
+Live on 2026-12-04, Sepolia and testnet3, with the swaps of
+`mcp/policygate.e2e.yaml`: USDC to WETH and native to USDC were committed, each
+for a 10 sat fee. The Safe received the quoted output, the router allowance of
+the Safe and the router ETH balance were 0, and both receipts were verified
+against Helios. A `min_rate` above the quote gave `swap_rate_below_floor`. With
+`slippageBps` at the ceiling a price that rose between `prepare` and `commit`
+gave `swap_floor_too_low`, with nothing signed or paid. The native daily limit
+of that policy was raised in a temporary copy for one swap, because an earlier
+transfer of the day had used it.

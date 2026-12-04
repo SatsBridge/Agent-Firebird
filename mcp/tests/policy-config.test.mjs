@@ -60,10 +60,13 @@ test("the server registers the same tools without a vault", async t => {
   assert.deepEqual(await names(), await names({}));
 });
 
-test("the live test policy differs from the default only in its budgets", async () => {
+test("the live test policy differs from the default only in its budgets, the USDC asset and the swaps", async () => {
   const [base, e2e] = await Promise.all(FILES.map(read));
-  const body = yaml => yaml.replace(/^#.*\n/gm, "");
-  assert.equal(body(e2e), body(base)
+  const body = yaml => yaml.replace(/^ *#.*\n/gm, "");
+  const live = body(e2e)
+    .replace(/^ {6}"0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238": .*\n/m, "")
+    .replace(/^ {4}swaps:\n(?: {6}.*\n)+/m, "");
+  assert.equal(live, body(base)
     .replace("session_budget_sat: 300", "session_budget_sat: 600")
     .replace("daily_budget_sat: 1000", "daily_budget_sat: 2000"));
 });

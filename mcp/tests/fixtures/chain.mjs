@@ -1,6 +1,6 @@
 // A fake Helios: JSON-RPC answers for the Safe and receipt checks.
 import { readFile } from "node:fs/promises";
-import { encodeAbiParameters, encodeFunctionResult, pad, parseAbi, toFunctionSelector, zeroAddress, zeroHash } from "viem";
+import { decodeAbiParameters, encodeAbiParameters, encodeFunctionResult, pad, parseAbi, toFunctionSelector, zeroAddress, zeroHash } from "viem";
 import { PROXY_CODE } from "../../dist/vault/constants.js";
 import { PINNED } from "../../dist/vault/security.js";
 
@@ -17,6 +17,8 @@ const abi = parseAbi([
   "function balanceOf(address owner) view returns (uint256)",
   "function decimals() view returns (uint8)",
 ]);
+export const QUOTER = "0xEd1f6473345F45b75F8179591dd5bA1888cf2FB3";
+const QUOTE_INPUT = ["address", "address", "uint256", "uint24", "uint160"].map(type => ({ type }));
 const blockHash = `0x${"cd".repeat(32)}`;
 const quantity = value => `0x${BigInt(value).toString(16)}`;
 
@@ -24,7 +26,7 @@ export function chainState() {
   return { version: "helios-0.12.1", age: 0, head: 200, finalized: 150, down: false, hang: new Set(), fail: new Set(), code: RUNTIME,
     singleton: PINNED.safeSingletonAddress, owners: rawSafe.owners.map(owner => owner.address), threshold: 2n,
     modules: [PINNED.safe4337ModuleAddress], next: SENTINEL, guard: zeroHash, handler: PINNED.safe4337ModuleAddress,
-    receipts: new Map(), balance: 10n ** 18n, tokens: new Map(), decimals: new Map(), hangTokens: new Set() };
+    receipts: new Map(), quotes: new Map(), balance: 10n ** 18n, tokens: new Map(), decimals: new Map(), hangTokens: new Set() };
 }
 export function eventLog({ userOpHash, sender, success = true, cost = 443475000n, used = 443475n, address = PINNED.entryPoint, block = 123 }) {
   return { block, logs: [{ address, topics: [EVENT_TOPIC, userOpHash, pad(sender), pad(zeroAddress)],
@@ -35,6 +37,15 @@ function block(number, age) {
     baseFeePerGas: "0x1", gasLimit: "0x1c9c380", gasUsed: "0x0", transactions: [], nonce: "0x0000000000000000", miner: zeroAddress,
     difficulty: "0x0", totalDifficulty: "0x0", extraData: "0x", logsBloom: `0x${"00".repeat(256)}`, receiptsRoot: blockHash,
     sha3Uncles: blockHash, stateRoot: blockHash, transactionsRoot: blockHash, uncles: [], size: "0x100" };
+}
+/** QuoterV2: a fee tier without an entry reverts, "transport" fails the request. */
+export function quoteAnswer(chain, { method, params }) {
+  if (method !== "eth_call" || params[0].to.toLowerCase() !== QUOTER.toLowerCase()) return undefined;
+  const [, , , fee] = decodeAbiParameters(QUOTE_INPUT, `0x${params[0].data.slice(10)}`);
+  const quote = chain.quotes.get(Number(fee));
+  if (quote === "transport") return "transport";
+  if (quote === undefined) return { error: { code: 3, message: "execution reverted" } };
+  return { result: encodeAbiParameters(["uint256", "uint160", "uint32", "uint256"].map(type => ({ type })), [quote, 0n, 0, 0n]) };
 }
 export function chainResult(chain, { method, params }) {
   switch (method) {

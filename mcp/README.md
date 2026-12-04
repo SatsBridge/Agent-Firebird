@@ -32,7 +32,7 @@ Other behavior to know:
   `list_outgoing` rows have `txId` for on-chain records.
 
 Tool hints have three levels. Read tools are read-only. `create_invoice`,
-`create_offer`, `prepare_batch` and the vault tools that only sign a login to
+`create_offer`, `prepare_batch`, `prepare_swap` and the vault tools that only sign a login to
 the pinned backend are not read-only and not destructive. `pay_invoice` and
 `commit` are destructive. The server instructions ask the client to get
 approval before a destructive call. These are hints (an operator can also make
@@ -64,7 +64,7 @@ budget is per process and is not a protection: a restart resets it.
 
 ### EVM rules
 
-`prepare_batch` and `commit` are judged call by call from the wire calls
+`prepare_batch`, `prepare_swap` and `commit` are judged call by call from the wire calls
 `{to, value, data}` that will be signed. The server turns a `transfer` element
 into a wire call before the policy sees it. The section `mcp.evm`:
 
@@ -75,8 +75,9 @@ into a wire call before the policy sees it. The section `mcp.evm`:
 | `allow_raw_calls` | Allows calldata that is not empty and not an ERC-20 `transfer`. |
 | `assets` | By `native` or a token address: `max_batch` for one batch and `max_daily`, as decimal strings in base units. An asset that is not listed cannot be moved. |
 | `gas_caps` | Seven gas limits of the operation. The server has its own fixed ceilings; the policy can only be stricter. |
+| `swaps` | Optional: [swaps](#swaps). |
 
-Every key is required and an empty list allows nothing. The default lists no
+Every other key is required and an empty list allows nothing. The default lists no
 recipient, so every batch is refused until the operator adds one. A new Safe is
 deployed by a batch too, so it also needs a listed recipient.
 
@@ -84,7 +85,7 @@ deployed by a batch too, so it also needs a listed recipient.
 |---|---|
 | Empty calldata | `to` in `recipients`. |
 | ERC-20 `transfer`, canonical encoding | Recipient in `recipients`, token in `assets`; with a native value also the token in `recipients`. |
-| `approve`, `transferFrom` | Always refused. |
+| `approve`, `transferFrom` | Always refused, except the two approvals of a [swap](#swaps). |
 | Other encodings of these three methods | Always refused. |
 | Anything else (raw) | `allow_raw_calls` and `to` in `contracts`. **Only the target and the native value are checked:** such a call can still spend tokens or grant rights (`increaseAllowance`, `permit`, methods of the contract itself). |
 
@@ -102,6 +103,59 @@ before the signature. A row is removed early only if no signature was
 requested. A failed payment or a failed signer keeps it. `policy-holds` does
 not list or release these rows.
 
+### Swaps
+
+`prepare_swap {tokenIn: "native" | address, tokenOut, amountIn, slippageBps?}`
+swaps one vault asset for another in one Uniswap v3 pool on Sepolia: exact
+input, one hop, the output goes to the Safe. A native output is not supported.
+The router and the quoter are constants of the code.
+
+The server quotes the fee tiers 100, 500, 3000 and 10000 through Helios at one
+block and takes the largest output. A tier that reverts has no pool; any other
+failure cancels the quote. The floor `amountOutMinimum` is the quote less
+`slippageBps` (default 100, or `max_slippage_bps` if it is lower), rounded up.
+The deadline is 20 minutes. The answer is that of `prepare_batch` with
+`expectedOut`, `minimumOut`, `feeTier`, `deadline` and `quoteBlock`; `commit`
+pays as for any batch.
+
+| Input | Wire calls |
+|---|---|
+| ERC-20 | `approve(router, amountIn)`, the swap, `approve(router, 0)` |
+| native | one swap with value `amountIn`, followed inside it by `refundETH()` |
+
+```yaml
+mcp:
+  evm:
+    swaps:                 # no section: swaps are refused
+      max_slippage_bps: 100
+      pairs:               # one direction each
+        - token_in: "0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238"   # USDC, or native
+          token_out: "0xfFf9976782d46CC05630D1f6eBAb18b2324d6B14"  # WETH
+          min_rate: {in: "1000000", out: "20000000000000"}  # base units
+```
+
+The input asset must be in `assets`, and `amountIn` counts against its limits
+and `ask_above`. `recipients`, `contracts` and `allow_raw_calls` play no part:
+a call to the router in any other form is refused. The same calls through
+`prepare_batch` are judged by the same rules. The default policy has no `swaps`
+section.
+
+The quote is read again at `commit`. A price that moved below the floor, or
+rose so far that the floor is more than `max_slippage_bps` under the new quote,
+refuses the commit: prepare again. At the default slippage equal to the
+ceiling, any rise of the price does this.
+
+Limits:
+
+- The quote comes from the same pool and is not a market price. Only `min_rate`
+  guards against a bad pool, and it does not move with the market.
+- The price can move after the signature. The swap then reverts and the fee is
+  spent. Sandwiching is bounded by the floor.
+- A pool can leave input unused; the cleanup calls take back the allowance and
+  the native coin. `max_daily` counts the whole `amountIn`.
+- A receipt shows that the operation succeeded, not what was received: compare
+  `get_vault_balance`.
+
 ### Approval
 
 Two optional rules ask the user instead of deciding. Neither is set by default.
@@ -112,7 +166,7 @@ Two optional rules ask the user instead of deciding. Neither is set by default.
 | `evm.assets.<asset>.ask_above` | `commit` of a batch that moves more of the asset, in base units. |
 
 A question comes only after every rule that refuses, so an agreement lifts no
-limit. `prepare_batch` never asks. The question is an MCP form elicitation with
+limit. `prepare_batch` and `prepare_swap` never ask. The question is an MCP form elicitation with
 one box; it names the action, the recipients, the assets, the amounts in base
 units and the fee, and no text of a counterparty. Nothing is held, signed or
 paid while it is open. After a yes the call is judged again with the current
@@ -167,6 +221,11 @@ A refused call is an MCP error with `{code, matched_by, reason}`.
 | `asset_batch_limit`, `asset_daily_budget` | The batch is over `max_batch`, or does not fit what is left of `max_daily`. |
 | `gas_cap` | A gas value of the operation is over the policy. |
 | `insufficient_balance` | The batch moves more than the Safe holds, by Helios. |
+| `swap_disabled`, `swap_pair_not_allowed` | The policy has no `swaps` section, or not this direction. |
+| `swap_rate_below_floor` | The floor of the swap is under `min_rate` of the pair. |
+| `swap_would_revert`, `swap_floor_too_low` | The floor is over the fresh quote, or more than `max_slippage_bps` under it. |
+| `swap_deadline` | The deadline has passed or is more than 20 minutes ahead. |
+| `router_call_forbidden` | A call to the swap router that is not the swap form. No setting allows it. |
 | `evm_hold_unavailable` | The daily sum of the assets could not be saved, so nothing is signed. |
 | `spend_lock` | Another process holds the spend lock, so this one cannot spend (for example stdio beside HTTP). |
 | `mode_changed` | The policy switched to `paper` during the call. |
@@ -230,7 +289,7 @@ npm ci --ignore-scripts
 npm test
 ```
 
-Tests cover MCP initialization, discovery, the policy guard, all 16 wallet tools and all five vault tools against a local
+Tests cover MCP initialization, discovery, the policy guard, all 16 wallet tools and all six vault tools against a local
 Phoenixd HTTP test double, including input validation, payment outcomes,
 authentication, redirect rejection and sensitive output removal. The root CI
 job runs the same build and tests inside the pinned Node image.

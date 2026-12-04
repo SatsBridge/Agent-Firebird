@@ -13,6 +13,7 @@ import { loadTokens, tokensPath, type Token } from "../tokens.js";
 import { ChainVerifier, type ChainBalances, type Holding, type ReportedReceipt, type SafeCheck } from "./chain.js";
 import { ownUrl, serviceUrl, VaultError } from "./lnurl.js";
 import { VAULT_INSTANCES, VaultSession, type Snapshot, type VaultInstance } from "./session.js";
+import { planSwap, quoteSwaps, type Swap, type SwapPlan, type SwapRequest } from "./swap.js";
 import { address, hash, prepareSchema, refuseSelfCall, same, uint, validatePrepared, wireCall, type Prepared, type WireCall } from "./security.js";
 
 export type VaultOptions = {
@@ -198,6 +199,16 @@ export class VaultClient {
   /** For the policy: nothing is logged in or signed for it. */
   async balances(safe: string, tokens: readonly string[]): Promise<ChainBalances | undefined> {
     return this.chain.balances(address.parse(safe), tokens.map(token => address.parse(token)));
+  }
+  planSwap(request: SwapRequest, slippageBps: number): Promise<SwapPlan> {
+    return planSwap(this.chain, request, slippageBps);
+  }
+  /** For the policy, like balances. */
+  quotes(swaps: readonly Swap[]) {
+    return quoteSwaps(this.chain, swaps);
+  }
+  async prepareSwap({ calls, expectedOut, minimumOut, feeTier, deadline, quoteBlock }: SwapPlan) {
+    return { ...await this.prepare(calls), expectedOut, minimumOut, feeTier, deadline: new Date(deadline * 1000).toISOString(), quoteBlock };
   }
   async balance(requested: readonly string[] = []) {
     const session = await this.session.login();

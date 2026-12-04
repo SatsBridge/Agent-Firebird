@@ -1,0 +1,11 @@
+[extend]
+useDefault = true
+
+# Public Sepolia contract addresses of USDC and WETH, flagged next to `token_in` and `token_out`.
+[[allowlists]]
+description = "public token addresses"
+regexTarget = "secret"
+regexes = [
+  '''(?i)^0x1c7d4b196cb0c7b01d743fbc6116a902379c7238$''',
+  '''(?i)^0xfff9976782d46cc05630d1f6ebab18b2324d6b14$''',
+]

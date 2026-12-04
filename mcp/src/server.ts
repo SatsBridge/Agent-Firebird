@@ -14,7 +14,7 @@ import {
 import { VaultClient } from "./vault/client.js";
 import { NOT_CONFIGURED, VaultError } from "./vault/lnurl.js";
 import { batchCall } from "./vault/calls.js";
-import { address, challenge } from "./vault/security.js";
+import { address, challenge, uint256 } from "./vault/security.js";
 
 const sats = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const invoice = z.string().min(1).max(16_384);
@@ -43,6 +43,7 @@ const INSTRUCTIONS = [
   "An operator policy checks each call and limits each spend; get_policy shows its mode, limits and remaining budget. A denied call returns a code, the matched rule and the reason: do not work around it.",
   "Vault transfers go only to recipients that the policy lists, in listed assets and within their limits. Use the transfer form of prepare_batch for a payment.",
   "A policy rule can ask the user to approve a spend in a dialog of the client. A client that cannot show it is refused; a refusal is final for that call.",
+  "prepare_swap swaps one vault asset for another on Uniswap v3, only for the pairs that the policy lists; it prepares, and commit pays.",
   "get_vault_balance reads ETH and ERC-20 balances of the vault; trust a token by its address, not by a name.",
   "pay_invoice and commit spend funds or sign. Before you call them, show the user the amount, payee and fee, and get explicit approval.",
   "An unknown outcome is not a failure. Reconcile it as the error message says (get_outgoing_by_hash or list_outgoing) before any retry.",
@@ -126,7 +127,7 @@ export function createServer(client: PhoenixdClient, vault: VaultClient | undefi
     });
   }
 
-  tool("get_policy", "Read the operator policy: mode, policy hash, limits and the remaining budget in satoshis, and the EVM rules: recipients, contracts, assets with their limits and remaining daily amounts in base units, gas caps and the balance rule. tokens is the operator token registry (symbol and decimals): operator data, not checked against the chain; get_vault_balance reports a decimals_mismatch.", {}, "read", () => guard.describe());
+  tool("get_policy", "Read the operator policy: mode, policy hash, limits and the remaining budget in satoshis, and the EVM rules: recipients, contracts, assets with their limits and remaining daily amounts in base units, gas caps, the balance rule, and swaps: the listed pairs with their lowest rate and the highest slippage (absent: swaps are refused). tokens is the operator token registry (symbol and decimals): operator data, not checked against the chain; get_vault_balance reports a decimals_mismatch.", {}, "read", () => guard.describe());
   tool("get_info", "Read Phoenixd node information.", {}, "read", () => client.getInfo());
   tool("get_balance", "Read spendable balance and fee credit in satoshis.", {}, "read", () => client.getBalance());
   tool("get_offer", "Read the reusable BOLT12 offer.", {}, "read", () => client.getOffer());
@@ -186,9 +187,13 @@ export function createServer(client: PhoenixdClient, vault: VaultClient | undefi
   tool("get_vault_balance", "Read the vault's ETH and ERC-20 balances through Helios at one fresh block (latest; a reorg is still possible). May log in first. Reads the operator token registry, the token assets of the policy and up to 10 addresses in tokens. symbol and listed come from the registry and are never read from the contract; amounts are base units, formatted applies decimals. A row with error was not fully read: balance_unavailable has no balance (it is not zero); decimals_mismatch and decimals_unavailable have no formatted amount. registry \"unreadable\" means that every token is unlisted. A balance is what the token contract answers; it proves no value.", {
     tokens: z.array(address).max(10).optional(),
   }, "write", async ({ tokens }) => requireVault().balance(tokens));
-  tool("prepare_batch", "Prepare 1–20 EVM CALLs from the vault. A call is a transfer {op: \"transfer\", asset: \"native\" or a token address, to, amount} or a raw {to, value, data}. Amounts and values are decimal strings in base units (wei). The operator policy checks recipients, assets, amounts and calldata before the backend is asked; approve, transferFrom and calls to the Safe itself are refused. After a login, a batch that moves more than the Safe holds, by Helios, is refused (insufficient_balance), and snapshot_missing means that a needed balance could not be read. Verifies calldata, Safe and EntryPoint hashes, the fee invoice, and through Helios the Safe state (code, singleton, owners, threshold, modules, guard, fallback handler) and its deployment. Signs only login; does not pay or sign the operation.", {
+  tool("prepare_batch", "Prepare 1–20 EVM CALLs from the vault. A call is a transfer {op: \"transfer\", asset: \"native\" or a token address, to, amount} or a raw {to, value, data}. Amounts and values are decimal strings in base units (wei). The operator policy checks recipients, assets, amounts and calldata before the backend is asked; calls to the Safe itself, approve and transferFrom are refused; only the exact approvals around a swap that the policy allows pass, and any other call to the swap router is refused. After a login, a batch that moves more than the Safe holds, by Helios, is refused (insufficient_balance), and snapshot_missing means that a needed balance could not be read. Verifies calldata, Safe and EntryPoint hashes, the fee invoice, and through Helios the Safe state (code, singleton, owners, threshold, modules, guard, fallback handler) and its deployment. Signs only login; does not pay or sign the operation.", {
     calls: z.array(batchCall).min(1).max(20),
   }, "write", async ({ calls }) => requireVault().prepare(calls));
+  tool("prepare_swap", "Prepare one Uniswap v3 single-hop swap from the vault on Sepolia: exact input, the output goes to the Safe. tokenIn is \"native\" or a token address, tokenOut a token address, amountIn a decimal string in base units. The server quotes four fee tiers through Helios, takes the best and sets the smallest accepted output: the quote less slippageBps (default 100, at most the policy's max_slippage_bps). The operator policy allows listed pairs only, at or above their min_rate. The quote comes from the same pool and is not a market price. The batch is judged and checked like prepare_batch, and signs only login; commit quotes again, signs and pays, and refuses if the price moved too far. The deadline is 20 minutes. A swap that reverts on chain still spends the fee. A receipt does not state the received amount: read get_vault_balance. Returns the fields of prepare_batch and expectedOut, minimumOut, feeTier, deadline and quoteBlock.", {
+    tokenIn: z.union([z.literal("native"), address]), tokenOut: address,
+    amountIn: uint256.refine(value => BigInt(value) > 0n), slippageBps: z.number().int().min(0).max(9999).optional(),
+  }, "write", async (_args, { plan }) => requireVault().prepareSwap(plan!));
   tool("commit", "Sign and pay a previously verified batch. Spends Lightning funds. The Safe state, its balances and deployment are read through Helios again before each signature; a batch of an unpaid fee that the Safe cannot cover (insufficient_balance) or whose balance cannot be read (snapshot_missing) is not signed or paid. A returned receipt is compared with Helios (field verified). A signed operation can still execute after payment_failed, payment_unknown, pending or batch expiry (an unpaid one until the backend drops it, about 31 minutes after prepare); preparing the same transfer again risks executing it twice. An unknown payment or EVM result must be reconciled before preparing a replacement. Concurrent calls for one operation share one run. After the final receipt is returned, commit and prepare of that operation are refused in this MCP process; check get_receipts and audit.jsonl.", {
     accAbstOpK1: challenge, waitMs: z.number().int().min(0).max(60_000).default(30_000),
   }, "spend", async ({ accAbstOpK1, waitMs }, { decisionId, authorize }) => requireVault().commit(accAbstOpK1, waitMs, { decisionId, authorize }));

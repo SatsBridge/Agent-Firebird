@@ -97,6 +97,10 @@ const evmSchema = z.object({
   allow_raw_calls: z.boolean(),
   assets: z.record(z.string(), z.object({ max_batch: units, max_daily: units, ask_above: units.optional() })),
   gas_caps: z.record(z.string(), sum),
+  swaps: z.object({
+    max_slippage_bps: sum,
+    pairs: z.array(z.object({ token_in: z.string(), token_out: z.string(), min_rate: z.object({ in: units, out: units }) })),
+  }).optional(),
 });
 
 const policySchema = z.object({

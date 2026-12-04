@@ -28,6 +28,15 @@ mcp:
     # more asks the user.
     assets:
       native: {max_batch: "1000000000000000", max_daily: "3000000000000000"}
+    # Swaps on Uniswap v3 (prepare_swap). Without this section there are none.
+    # A pair is one direction; its input must be in assets. min_rate is the
+    # lowest accepted price in base units, and it does not follow the market.
+    # swaps:
+    #   max_slippage_bps: 100
+    #   pairs:  # USDC to WETH: 1 USDC brings at least 0.00002 WETH
+    #     - token_in: "0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238"
+    #       token_out: "0xfFf9976782d46CC05630D1f6eBAb18b2324d6B14"
+    #       min_rate: {in: "1000000", out: "20000000000000"}
     gas_caps:
       call_gas_limit: 5000000
       verification_gas_limit: 5000000
@@ -43,6 +52,7 @@ mcp:
     create_invoice: {kind: write, max_amount_sat: 5000, require_amount: true}
     create_offer: {kind: write, max_amount_sat: 5000}
     prepare_batch: {kind: write}
+    prepare_swap: {kind: write}
     vault_status: {kind: write}
     get_vault_balance: {kind: write}
     get_receipts: {kind: write}

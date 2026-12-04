@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { bech32 } from "bech32";
 import { zeroAddress } from "viem";
 import { prepareSchema, operationHashes, callDataVariants } from "../../dist/vault/security.js";
-import { chainResult, chainState } from "./chain.mjs";
+import { chainResult, chainState, quoteAnswer } from "./chain.mjs";
 
 export const rawSafe = JSON.parse(await readFile(new URL("./safe.json", import.meta.url)));
 export const ownerKey = "0258ad0eae4799a59af61fbaa3cb42653607a4606be1e7fcd00a4ea112ed665863"; // gitleaks:allow -- recorded public linking key
@@ -73,6 +73,9 @@ export async function backend() {
       const rpc = JSON.parse(body);
       if (state.chain.down || state.chain.fail.has(rpc.method)) return json(res, { error: "private-rpc-data" }, 500);
       if (state.chain.hang.has(rpc.method) || (rpc.method === "eth_call" && state.chain.hangTokens.has(rpc.params[0].to.toLowerCase()))) return;
+      const quote = quoteAnswer(state.chain, rpc);
+      if (quote === "transport") return json(res, { error: "private-rpc-data" }, 500);
+      if (quote) return json(res, { jsonrpc: "2.0", id: rpc.id, ...quote });
       const result = rpc.method === "eth_chainId" ? state.chainId : chainResult(state.chain, rpc);
       json(res, { jsonrpc: "2.0", id: rpc.id, result });
     } else json(res, { error: "private-server-data" }, 500);
