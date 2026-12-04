@@ -8,10 +8,10 @@ Ethereum state without trust in an RPC provider.
 | `phoenixd` | Lightning wallet: phoenixd 0.9.3 built from the [SatsBridge fork](https://github.com/SatsBridge/phoenixd) (see [Phoenixd fork](#phoenixd-fork)). Signs LNURL-auth, pays and receives. | Bitcoin testnet3 | Seed in its volume |
 | `helios` | Ethereum light client (a16z Helios 0.12.1). Verifies execution data against the beacon chain and serves it as JSON-RPC. | Sepolia | None |
 | `helios-rpc` | Temporary filter between Helios and the execution RPC (see [Known limits](#known-limits-tested-2026-12-03)). Holds the RPC URL. | Sepolia | RPC URL |
-| `mcp` | Phoenixd tools and optional LNURL vault tools over MCP stdio. | Lightning and EVM Docker networks | Phoenixd API password |
+| `mcp` | Phoenixd tools and optional LNURL vault tools over MCP: HTTP in Compose, stdio on request. | Lightning and EVM Docker networks | Phoenixd API password, MCP token |
 
 The wallet and light client are on separate Docker networks, so neither can reach the
-other directly. The MCP service joins both networks for vault operations. Both APIs are published on `127.0.0.1` only.
+other directly. The MCP service joins both networks for vault operations. All APIs are published on `127.0.0.1` only.
 
 ## Requirements
 
@@ -25,8 +25,13 @@ other directly. The MCP service joins both networks for vault operations. Both A
 cp .env.example .env
 scripts/init-secrets.sh            # makes ./secrets/ (never committed)
 docker compose up -d --build       # first phoenixd build: about 15 minutes
-docker compose ps                  # phoenixd and helios become healthy, mcp stays running
+docker compose ps                  # phoenixd, helios and mcp become healthy
 ```
+
+`scripts/setup-mcp.sh` does this for the `mcp` service and its dependencies: it
+makes `.env` and missing secrets, builds and starts. It works from any
+directory. In an existing checkout run it once: it adds
+`secrets/mcp_auth_token` and keeps the other secrets.
 
 To use your own Sepolia execution RPC (it must support `eth_getProof`), set it
 before the first run:
@@ -47,16 +52,59 @@ The MCP service has 16 wallet tools:
 | Pay | `pay_invoice` |
 | Status and history | `get_incoming_by_hash`, `get_outgoing_by_hash`, `get_outgoing_by_id`, `list_incoming`, `list_outgoing` |
 
-Payments execute directly. Anyone able to launch an MCP session has authority
-to spend the wallet balance. No tool signs a caller-provided LNURL challenge;
-only the vault asks Phoenixd for signatures, after its own checks. Tool hints
-mark `pay_invoice` and `commit` as destructive, and the server
-instructions tell the client to get approval before it calls them.
-Hints and instructions are advice to the client. They do not enforce limits.
-There is no `sendAll`, no invoice webhook and no channel close.
+Payments execute directly. Anyone who has the MCP token, or can start a
+process in the container, has authority to spend the wallet balance. No tool
+signs a caller-provided LNURL challenge; only the vault asks Phoenixd for
+signatures, after its own checks. Tool hints mark `pay_invoice` and `commit` as
+destructive, and the server instructions tell the client to get approval before
+it calls them. Hints and instructions are advice to the client. They do not
+enforce limits. There is no `sendAll`, no invoice webhook and no channel close.
 
-Start the stack, then configure a local MCP client with this stdio command.
-Use the absolute repository path for `--project-directory`.
+### Connect over HTTP
+
+The `mcp` service serves Streamable HTTP on `http://127.0.0.1:8790/mcp`
+(`MCP_LISTEN_PORT` changes the host port). Each request needs the bearer token
+from `secrets/mcp_auth_token`. Start the stack, then connect Claude Code:
+
+```bash
+/path/to/Agent-Firebird/scripts/connect-mcp.sh
+```
+
+The script reads the token of its own checkout, checks that the endpoint
+accepts it and registers `firebird` in user scope. It replaces `firebird`
+entries in user scope and in the local scope of the current directory. For
+another client, give it the URL and the header `Authorization: Bearer <token>`.
+
+The client keeps a copy of the token in its configuration, and the command
+line of `claude mcp add` shows it to local users while it runs. To make a new token,
+delete `secrets/mcp_auth_token`, run `scripts/init-secrets.sh`, recreate `mcp`
+(`docker compose up -d --force-recreate mcp`) and run `scripts/connect-mcp.sh`.
+
+One process serves all sessions. They share the Phoenixd client and the vault,
+so a batch that one session prepared can be committed from another. Limits:
+
+- `Host` must be `127.0.0.1:<port>` or `localhost:<port>`; an `Origin` header,
+  if present, must be a loopback origin.
+- A request body is at most 1 MiB.
+- At most 16 sessions are open. A session with no request for 30 minutes is
+  closed.
+- `docker compose stop` waits up to 120 s for a payment in progress and 10 s
+  for other calls.
+- `GET /health` answers without a token.
+
+### Separate agent user
+
+With HTTP the agent needs the URL and the token only. To keep it away from
+Docker and the secrets, run it as an OS user that is not in the `docker` group
+and cannot read this checkout's `secrets/` directory (mode `0700`). Give that
+user a copy of the token and nothing else. This is a change on the host that
+the operator makes; the stack does not do it.
+
+### Connect over stdio
+
+A client can still start a separate stdio process inside the running container.
+This needs access to Docker, which is root access to the host. Use the absolute
+repository path for `--project-directory`.
 
 ```json
 {
@@ -72,9 +120,10 @@ Use the absolute repository path for `--project-directory`.
 }
 ```
 
-Each connection starts its own MCP process inside the running container.
-The service reads the existing Phoenixd password from a mounted secret and
-connects to `http://phoenixd:9740`. The MCP transport uses stdio.
+Each such connection has its own MCP process and its own vault state. The
+service reads the Phoenixd password from a mounted secret and connects to
+`http://phoenixd:9740`. `MCP_TRANSPORT` selects the transport: `stdio` is the
+default of the program, and the Compose command sets `http`.
 
 Set `SATSBRIDGE_URL` (and `SATSBRIDGE_INSTANCE`, default `sepolia`) in `.env`
 and recreate `mcp` to enable `vault_status`,
@@ -176,7 +225,8 @@ docker compose --profile vault-test run --rm eth-wallet receipt TRANSACTION_HASH
 ```
 
 To test the MCP vault flow, set `SATSBRIDGE_URL` and run
-`docker compose up -d --build mcp`. Keep one MCP session open for these steps:
+`docker compose up -d --build mcp`. A prepared operation lives in the MCP
+process, so do not restart `mcp` (or end a stdio session) between these steps:
 
 1. Call `vault_status` and inspect that address with the CLI `vault` command.
    If undeployed, prepare a zero-value, empty-data CALL to the zero address,

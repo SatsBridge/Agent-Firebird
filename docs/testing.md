@@ -24,6 +24,7 @@ Use Node 24. The test command compiles TypeScript, then runs
 |---|---|
 | `tests/client.test.mjs` | Phoenixd HTTP client against a stubbed `fetch`: request paths, form bodies, authentication, redirects, timeouts, response schemas, unit conversion, removal of preimages and invoices, and the three payment outcomes. |
 | `tests/server.test.mjs` | The real MCP server over an in-memory transport against a local fake Phoenixd: discovery, hints, instructions, each wallet tool, input refusal before any request, and error messages. |
+| `tests/http.test.mjs` | The HTTP transport on a loopback port with fake clients: token, Host and Origin refusals, body and session limits, idle close, shared vault across sessions, both protocol revisions, shutdown waits and settings. |
 | `tests/vault-*.test.mjs`, `tests/fixtures/` | Vault login, identity pin, operation checks, fee invoice checks, commit recovery, completed operations, the prepared batch limit and receipts against a local fake lnurl2evm. |
 | `tests/eth-wallet.test.mjs` | Sepolia CLI against a local JSON-RPC fixture. |
 | `tests/rpc-filter.test.mjs` | The temporary execution RPC filter against a local fake upstream: what it removes, byte-for-byte pass-through, errors without the URL. |
@@ -85,16 +86,23 @@ Use a separate project name, new volumes and free host ports, so that the
 smoke stack does not touch the running wallet:
 
 ```bash
-export PHOENIXD_LISTEN_PORT=19740 HELIOS_LISTEN_PORT=18545
-docker compose -p firebird-smoke up -d --build --wait phoenixd helios mcp
-# Connect an MCP client with:
-#   docker compose -p firebird-smoke exec -T mcp node dist/index.js
-docker compose -p firebird-smoke --profile e2e --profile vault-test down -v
+export PHOENIXD_LISTEN_PORT=19740 HELIOS_LISTEN_PORT=18545 MCP_LISTEN_PORT=18790
+docker compose -p firebird-smoke -f docker-compose.yml up -d --build --wait phoenixd helios mcp
+# Connect an MCP client to http://127.0.0.1:18790/mcp with the bearer token
+# from secrets/mcp_auth_token.
+docker compose -p firebird-smoke -f docker-compose.yml --profile e2e --profile vault-test down -v
 ```
+
+The build replaces the local image tags. To keep the images of a running stack,
+run the smoke from a copy of the repository, with its own secrets and other
+image names in an extra Compose file.
 
 Pass criteria:
 
-- Initialization returns the server instructions.
+- Initialization over HTTP returns the server instructions. Without the token,
+  or with a wrong one, the answer is 401.
+- `ss -ltn` shows the published ports on `127.0.0.1` only.
+- `docker compose exec -T mcp node dist/index.js` still answers over stdio.
 - `tools/list` returns 16 tools, or 21 with `SATSBRIDGE_URL` set.
 - Read tools work on the new wallet: `get_info` (chain `testnet3`),
   `get_balance`, `get_swap_in_address`, `list_outgoing`, `list_incoming`
@@ -105,7 +113,8 @@ Pass criteria:
 - With `SATSBRIDGE_URL` set to an unreachable host, `vault_status` fails
   closed. No audit entry, login signature or payment occurs.
 - `docker inspect`: UID 1000, read-only root, all capabilities dropped,
-  `no-new-privileges`, no published port, zero restarts.
+  `no-new-privileges`, only the loopback port, zero restarts. `docker compose
+  stop mcp` exits with code 0.
 - Helios answers the verified `eth_call` in the README with `1.4.1`.
 - `down -v` removes all smoke containers and volumes.
 

@@ -1,5 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
+import { Activity } from "./activity.js";
 import {
   InputError,
   PaymentFailedError,
@@ -49,7 +50,7 @@ export function plainText(raw: string | null | undefined): string | null {
   return chars.length <= 512 ? text : `${chars.slice(0, 511).join("")}…`;
 }
 
-export function createServer(client: PhoenixdClient, vault?: VaultClient): McpServer {
+export function createServer(client: PhoenixdClient, vault?: VaultClient, activity = new Activity()): McpServer {
   const server = new McpServer({ name: "firebird-phoenixd", version: "0.1.0" }, { instructions: INSTRUCTIONS });
 
   function tool<T extends z.ZodRawShape>(
@@ -65,7 +66,7 @@ export function createServer(client: PhoenixdClient, vault?: VaultClient): McpSe
       annotations: { ...HINTS[kind], openWorldHint: true },
     }, async (args) => {
       try {
-        const result = await work(args);
+        const result = await activity.run(kind === "spend", () => work(args));
         return { content: [{ type: "text", text: JSON.stringify(result ?? { ok: true }) }] };
       } catch (error) {
         // Upstream bodies can contain credentials, preimages, or callback data.
@@ -138,7 +139,6 @@ export function createServer(client: PhoenixdClient, vault?: VaultClient): McpSe
       accAbstOpK1: challenge, waitMs: z.number().int().min(0).max(60_000).default(30_000),
     }, "spend", ({ accAbstOpK1, waitMs }) => vault.commit(accAbstOpK1, waitMs));
     tool("get_receipts", "Read cached vault UserOperation receipts without a chain rescan. May log in first. Receipts are backend reports, not independently verified chain proofs.", {}, "write", () => vault.receipts());
-    server.server.onclose = () => vault.close();
   }
   return server;
 }

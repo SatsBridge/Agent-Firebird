@@ -6,7 +6,7 @@ import { createServer } from "../dist/server.js";
 import { VaultError } from "../dist/vault/lnurl.js";
 import { calls } from "./fixtures/vault.mjs";
 
-test("MCP discovers, validates and calls all five optional vault tools, and closes the session", async t => {
+test("MCP discovers, validates and calls all five optional vault tools, and leaves the vault open when a session closes", async t => {
   const seen = [];
   const vault = Object.fromEntries(["status", "balance", "prepare", "commit", "receipts"].map(name => [name, async (...args) => { seen.push([name, args]); return { ok: true }; }]));
   vault.close = () => seen.push(["close"]);
@@ -47,5 +47,5 @@ test("MCP discovers, validates and calls all five optional vault tools, and clos
   vault.status = async () => { throw new VaultError("Configured Safe address mismatch."); };
   assert.match((await rpc("tools/call", { name: "vault_status", arguments: {} })).result.content[0].text, /Safe address mismatch/);
   await handle.close();
-  assert.ok(seen.some(call => call[0] === "close"));
+  assert.ok(!seen.some(call => call[0] === "close"));
 });

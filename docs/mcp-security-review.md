@@ -331,6 +331,47 @@ project. In the smoke, Helios first failed to sync (`Checkpoint not in returned
 slot`) and passed the `eth_call` after a restart of that service. Not run: a
 live vault flow and live E2E.
 
+## HTTP transport, 2026-12-04
+
+Closes backlog item H2. The `mcp` service now serves Streamable HTTP on `/mcp`,
+published on `127.0.0.1` only, so a client needs no Docker access, and one
+process serves all sessions. Stdio stays the default of the program.
+
+- Each `/mcp` request needs the bearer token from the new secret
+  `mcp_auth_token`. SHA-256 digests are compared with `timingSafeEqual`. HTTP
+  mode does not start without a token. `GET /health` needs none and returns no
+  body.
+- `Host` must be in `MCP_ALLOWED_HOSTS`; an `Origin` header must be a loopback
+  origin. A body over 1 MiB is refused. At most 16 sessions; 30 minutes idle
+  closes one. Transport errors are logged without details.
+- Sessions share the Phoenixd and vault clients. The vault is closed on process
+  shutdown only. Shutdown refuses new requests and waits up to 120 s for a
+  spend tool and 10 s for other calls.
+- The Compose `command` sets `MCP_TRANSPORT=http`, so `docker compose exec`
+  still starts a separate stdio process with its own vault state.
+- New dependency: `@modelcontextprotocol/node` 2.1.2, which brings `hono` and
+  `@hono/node-server`.
+
+Accepted limits:
+
+- The listener in the container is on `0.0.0.0`, so containers on the
+  `lightning` and `evm` networks can reach it. They need the token.
+- The token gives all MCP tools, including the spend tools, without limits
+  (M1). It is plain HTTP on loopback.
+- A client that does not send `DELETE` keeps its session until it is idle for
+  30 minutes. With 16 such sessions, new clients get 503.
+- The 120 s wait is shorter than the 5 minute Phoenixd payment timeout. A
+  payment that still runs then is reported on stderr; reconcile it.
+- Requests of the 2026-07-28 protocol revision have no session and are not
+  counted in the session limit.
+
+Verified on 2026-12-04: unit and MCP tests (266), also in the CI Docker step
+without a network; `npm audit --omit=dev` (zero); the Compose smoke in a
+separate project: 401 without and with a wrong token, 403 for a wrong `Host`
+and `Origin`, two sessions with 16 tools and the read calls, listener on
+loopback only, `docker compose exec` stdio still answers, exit code 0 on stop.
+Not run: live E2E and a live vault flow.
+
 ## Hardening backlog
 
 Opened 2026-12-03. These items are not done. The [policy engine plan](policy-engine-plan.md)
@@ -347,8 +388,7 @@ than it should be. **Low** means defense in depth.
 
 | ID | Priority | Finding | Proposed fix |
 |---|---|---|---|
-| H1 | High | The MCP client starts the server with `docker compose exec`, so the user that runs the agent must be in the `docker` group. Docker access is root access. A shell command from the agent can read every secret and volume, including `seed.dat`, and can call Phoenixd directly. No control inside the MCP server stops this. | Run the agent as a separate OS user. This user is not in the `docker` group and cannot read `secrets/`. Requires H2. |
-| H2 | High | The stdio transport is the reason why the agent needs Docker access (H1). It also starts one MCP process per session, so in-memory state is not shared between sessions. | Stage 0 of the [policy engine plan](policy-engine-plan.md#4-stage-0-http-transport): Streamable HTTP in the `mcp` service, published on `127.0.0.1` only, with a bearer token from a secret file, and Host and Origin checks. The agent then connects with the token only. One long-lived process serves all sessions. Stdio stays for development and the live E2E. |
+| H1 | High | The agent often runs as a user in the `docker` group. Docker access is root access: a shell command from the agent can read every secret and volume, including `seed.dat`, and can call Phoenixd directly. No control inside the MCP server stops this. The HTTP transport no longer needs Docker, but the host is not changed by the stack. | On the host: (1) create a separate OS user for the agent, not in the `docker` or `sudo` groups; (2) keep the checkout and `secrets/` (`0700`) owned by the operator, and check that the agent user cannot read them; (3) copy only the value of `mcp_auth_token` into the client configuration of that user; (4) connect over HTTP, and remove the `docker compose exec` entry from the client; (5) verify as that user that `docker ps` and `cat secrets/phoenixd_password` fail. H3 still applies: this user can reach the published Phoenixd port, but has no password. |
 | H3 | High | Phoenixd publishes its API on `127.0.0.1:9740`, and the full-access password is in `secrets/phoenixd_password`. A host shell can pay with `curl` and go around every MCP check. | Do not publish port 9740 by default. Move the port to a debug override file or a Compose profile. Helios (8545) is read-only, but apply the same rule unless a host tool needs it. |
 | H4 | Medium | `secrets/` is `0700`, but its files are `0644`. The directory keeps out other users. It does not keep out an agent that runs as the same user. `secrets/eth_wallet_key` is a private key. | H1 fixes the access. Also keep `eth_wallet_key` out of the default stack: create it only for the `vault-test` profile and delete it after the test. |
 | H5 | Medium | Claude Code can read secret files with `Read`, `Grep` and `Glob`, and Bash can run any command. | In the project that uses this MCP: `permissions.deny` for `Read(<path>/secrets/**)` (Claude Code also applies it to `Grep` and `Glob`, best effort), `permissions.ask` for the spend tools, `permissions.allow` for the read tools. Turn on the Bash sandbox and deny the secrets directory and `/var/run/docker.sock`. |

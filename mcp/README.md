@@ -1,9 +1,10 @@
 # Phoenixd MCP
 
-This service exposes 16 Phoenixd tools over MCP stdio, plus five
-optional LNURL vault tools. It uses the
-wallet already defined in the root Compose file. The intended deployment is
-one trusted local operator on the existing Bitcoin testnet3 stack.
+This service exposes 16 Phoenixd tools over MCP, plus five optional LNURL
+vault tools. In Compose it serves Streamable HTTP with a bearer token; the
+program uses stdio unless `MCP_TRANSPORT=http`. It uses the wallet already
+defined in the root Compose file. The intended deployment is one trusted local
+operator on the existing Bitcoin testnet3 stack.
 
 The client validates responses, uses HTTP Basic authentication, enforces
 request deadlines and rejects redirects. Payment responses distinguish success,
@@ -38,8 +39,8 @@ approval before a destructive call. These are hints, not limits.
 ## Usage
 
 See the [root README](../README.md#phoenixd-mcp) for startup and MCP client
-configuration. Payments spend wallet funds directly. Anyone able to launch an
-MCP session has that authority. No tool signs a caller-provided LNURL
+configuration. Payments spend wallet funds directly. Anyone who has the MCP
+token, or can start a process in the container, has that authority. No tool signs a caller-provided LNURL
 challenge; only the vault asks Phoenixd for signatures.
 
 ## Verification
@@ -129,8 +130,9 @@ signature itself never expires, so this gives no protection against a hostile
 backend. Paid, pending and unknown payments keep their places.
 
 Prepared batches and the identifiers of completed operations live only in their
-MCP process. Keep the same stdio session between prepare and commit. After a
-restart or lost connection, inspect the audit, `get_outgoing_by_hash` and
+MCP process. All HTTP sessions share the process of the `mcp` service; with
+stdio, keep the same session between prepare and commit. After a restart (or a
+lost stdio session), inspect the audit, `get_outgoing_by_hash` and
 `get_receipts` before preparing a replacement; the old operation may already
 have executed. Raw EVM CALLs can spend the vault's
 assets; there are no asset allowlists, daily budgets or swap price policies.

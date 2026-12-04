@@ -1,6 +1,7 @@
 # Policy engine plan: PolicyApprovalGate in the MCP service
 
-Date: 2026-12-03. Status: approved design, not started.
+Date: 2026-12-03. Status: approved design; stage 0 done on 2026-12-04, stage 1
+not started.
 Revision 2: stage 1 adds PolicyApprovalGate itself to the `mcp` service
 (revision 1 ported only its model to TypeScript).
 Revision 3: stage 0 (HTTP transport) added before stage 1; stage 1 sections are now 5.x.

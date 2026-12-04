@@ -5,14 +5,15 @@
 #
 #   phoenixd_password          full-access phoenixd API password (random)
 #   phoenixd_password_limited  limited-access phoenixd API password (random)
+#   mcp_auth_token             bearer token of the MCP HTTP endpoint (random)
 #   eth_wallet_key            independent Sepolia private key (--eth-wallet)
 #   helios_execution_rpc       Sepolia execution RPC URL; must support
 #                              eth_getProof. Set HELIOS_EXECUTION_RPC to use
 #                              a provider URL instead of the public default.
 #
 # The directory is 0700, so only you can open it on the host. The files are
-# 0644, because phoenixd (uid 1000) and Helios (uid 10001) read them as
-# different users inside their containers.
+# 0644, because phoenixd and MCP (uid 1000) and Helios (uid 10001) read them
+# as different users inside their containers.
 set -euo pipefail
 
 if [[ $# -gt 1 || ($# -eq 1 && $1 != --e2e && $1 != --eth-wallet) ]]; then
@@ -63,6 +64,7 @@ chmod 0700 -- "${secrets_dir}"
 
 write_secret phoenixd_password "$(random_hex)"
 write_secret phoenixd_password_limited "$(random_hex)"
+write_secret mcp_auth_token "$(random_hex)"
 write_secret helios_execution_rpc "${HELIOS_EXECUTION_RPC:-${DEFAULT_EXECUTION_RPC}}"
 
 if [[ ${1:-} == --e2e ]]; then

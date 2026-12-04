@@ -6,10 +6,11 @@
 # helios    - Ethereum light client on Sepolia. Verifies execution data
 #             against the beacon chain. Holds no keys.
 #
-# mcp       - Phoenixd tools and optional LNURL vault tools over MCP stdio.
-#             Joins both networks; holds the Phoenixd API password only.
+# mcp       - Phoenixd tools and optional LNURL vault tools over MCP HTTP.
+#             Joins both networks; holds the Phoenixd API password and its
+#             own bearer token.
 #
-# The wallet and light client are on separate networks. Both APIs are
+# The wallet and light client are on separate networks. All APIs are
 # published on loopback only.
 name: agent-firebird
 
@@ -18,15 +19,36 @@ services:
     build:
       context: ./mcp
     image: agent-firebird-mcp:0.1.0
+    # The transport is set here and not in `environment`, so that a process
+    # started with `docker compose exec` still uses stdio.
+    command: ["env", "MCP_TRANSPORT=http", "node", "dist/index.js"]
     environment:
+      # Port publishing needs a listener on all container addresses.
+      MCP_HTTP_HOST: 0.0.0.0
+      MCP_ALLOWED_HOSTS: "127.0.0.1:${MCP_LISTEN_PORT:-8790},localhost:${MCP_LISTEN_PORT:-8790}"
       SATSBRIDGE_URL: ${SATSBRIDGE_URL:-}
       SATSBRIDGE_INSTANCE: ${SATSBRIDGE_INSTANCE:-sepolia}
       SATSBRIDGE_SAFE_ADDRESS: ${SATSBRIDGE_SAFE_ADDRESS:-}
       VAULT_MAX_FEE_SAT: ${VAULT_MAX_FEE_SAT:-5000}
       EVM_RPC_URL: http://helios:8545
+    ports:
+      - "127.0.0.1:${MCP_LISTEN_PORT:-8790}:8790"
     volumes:
       - vault_data:/data
-    stdin_open: true
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - >-
+          fetch('http://127.0.0.1:8790/health')
+          .then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 5s
+    # Shutdown waits up to 120 s for a payment in progress.
+    stop_grace_period: 150s
     init: true
     restart: unless-stopped
     depends_on:
@@ -34,6 +56,7 @@ services:
         condition: service_healthy
     secrets:
       - phoenixd_password
+      - mcp_auth_token
     read_only: true
     cap_drop:
       - ALL
@@ -251,6 +274,8 @@ volumes:
 secrets:
   eth_wallet_key:
     file: ./secrets/eth_wallet_key
+  mcp_auth_token:
+    file: ./secrets/mcp_auth_token
   phoenixd_password:
     file: ./secrets/phoenixd_password
   phoenixd_password_limited:
