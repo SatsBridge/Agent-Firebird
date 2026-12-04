@@ -4,12 +4,14 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { keccak256, pad } from "viem";
 import { VaultClient } from "../dist/vault/client.js";
+import { effectOf } from "../dist/vault/chain.js";
 import { PROXY_RUNTIME_HASH } from "../dist/vault/constants.js";
 import { PINNED, validateSafe } from "../dist/vault/security.js";
 import { PaymentFailedError } from "../dist/phoenixd/client.js";
 import { backend, calls, factory, ownerAddress, ownerKey, paymentHash, rawSafe, receipt, safeAddress } from "./fixtures/vault.mjs";
-import { eventLog, RUNTIME, SENTINEL, transferLog, deployedLog, beforeExecutionLog } from "./fixtures/chain.mjs";
+import { EVENT_TOPIC, eventLog, RUNTIME, SENTINEL, transferLog, deployedLog, beforeExecutionLog } from "./fixtures/chain.mjs";
 
+const recorded = JSON.parse(await readFile(new URL("./fixtures/receipt-swap-sepolia.json", import.meta.url)));
 const OTHER = "0x1111111111111111111111111111111111111111";
 const safe = validateSafe(rawSafe, ownerKey, ownerAddress, safeAddress);
 
@@ -190,10 +192,10 @@ async function reported(t, found, overrides) {
 
 test("a receipt that the chain confirms is verified and says whether it is final", async t => {
   const { client, state } = await reported(t, logged());
-  const [row] = await client.receipts();
+  const [row] = (await client.receipts()).receipts;
   assert.deepEqual([row.verified, row.finalized, row.mismatch, row.error], [true, true, undefined, undefined]);
   state.chain.finalized = 100;
-  assert.equal((await client.receipts())[0].finalized, false);
+  assert.equal((await client.receipts()).receipts[0].finalized, false);
 });
 
 for (const [name, found, field] of [
@@ -207,7 +209,7 @@ for (const [name, found, field] of [
   ["other gas used", logged({ used: 1n }), "actualGasUsed"],
 ]) test(`a receipt with ${name} is shown and reported as a mismatch`, async t => {
   const { client, audit } = await reported(t, found);
-  const [row] = await client.receipts();
+  const [row] = (await client.receipts()).receipts;
   assert.equal(row.verified, false);
   assert.equal(row.mismatch, field);
   assert.match(row.error, new RegExp(`receipt_mismatch: ${field}`));
@@ -218,25 +220,25 @@ for (const [name, found, field] of [
 
 test("a receipt that Helios cannot show yet is pending; an old one is out of window", async t => {
   const { client, state } = await reported(t);
-  assert.equal((await client.receipts())[0].verified, "pending");
+  assert.equal((await client.receipts()).receipts[0].verified, "pending");
   state.chain.head = 123 + 8191;
-  assert.equal((await client.receipts())[0].verified, "out_of_window");
+  assert.equal((await client.receipts()).receipts[0].verified, "out_of_window");
 });
 
 test("without Helios the receipts are listed as unverified with the reason", async t => {
   const { client, state, audit } = await reported(t, logged());
   await client.status();
   state.chain.down = true;
-  const [row] = await client.receipts();
+  const [row] = (await client.receipts()).receipts;
   assert.equal(row.verified, false);
   assert.match(row.reason, /evm_state_unavailable/);
   assert.equal(row.mismatch, undefined);
   state.chain.down = false;
   state.chain.fail.add("eth_getTransactionReceipt");
-  assert.match((await client.receipts())[0].reason, /evm_state_unavailable/);
+  assert.match((await client.receipts()).receipts[0].reason, /evm_state_unavailable/);
   const slow = await reported(t, logged(), { receiptsTimeoutMs: 300 });
   slow.state.chain.hang.add("eth_getTransactionReceipt");
-  assert.equal((await slow.client.receipts())[0].verified, "pending");
+  assert.equal((await slow.client.receipts()).receipts[0].verified, "pending");
 });
 
 test("at most 20 receipts are verified, newest first", async t => {
@@ -246,10 +248,11 @@ test("at most 20 receipts are verified, newest first", async t => {
     row.receipt.receipt = { transactionHash: `0x${index.toString(16).padStart(64, "0")}`, blockNumber: `${100 + index}n` };
     return row;
   });
-  const rows = await client.receipts();
-  assert.deepEqual([rows.length, rows[0].blockNumber, rows.at(-1).blockNumber], [22, "121", "100"]);
+  const { receipts: rows, omitted } = await client.receipts();
+  assert.deepEqual([rows.length, omitted, rows[0].blockNumber, rows.at(-1).blockNumber], [20, 2, "121", "102"]);
   assert.equal(rpc().filter(call => call.method === "eth_getTransactionReceipt").length, 20);
-  assert.deepEqual(rows.slice(20).map(row => row.verified), ["pending", "pending"]);
+  const two = await client.receipts({ limit: 2 });
+  assert.deepEqual([two.receipts.map(row => row.blockNumber), two.omitted], [["121", "120"], 20]);
 });
 
 for (const [name, success, verified] of [["agrees", true, true], ["disagrees", false, false]]) {
@@ -275,7 +278,7 @@ function operation(logs, { before = [], success = true } = {}) {
 async function effect(t, found, success = true) {
   const context = await reported(t, found);
   context.state.receiptRows = [receipt(HASH, success)];
-  return (await context.client.receipts())[0].effect;
+  return (await context.client.receipts()).receipts[0].effect;
 }
 
 test("a verified receipt says which tokens left and reached the Safe", async t => {
@@ -287,14 +290,39 @@ test("a verified receipt says which tokens left and reached the Safe", async t =
     transfers: [{ token: TOKEN, direction: "out", amount: "5", counterparty: OTHER }] });
 });
 
-test("one token out and another in is a swap", async t => {
+test("two movements are listed as transfers: a log does not tell a swap", async t => {
   const found = await effect(t, operation([transferLog(TOKEN, safeAddress, OTHER, 5n), transferLog(TOKEN_B, OTHER, safeAddress, 9n)]));
-  assert.equal(found.kind, "swap");
+  assert.equal(found.kind, "transfer");
   assert.deepEqual(found.transfers.map(leg => [leg.direction, leg.amount]), [["out", "5"], ["in", "9"]]);
 });
 
-test("the same token out and back is not a swap", async t => {
-  assert.equal((await effect(t, operation([transferLog(TOKEN, safeAddress, OTHER, 5n), transferLog(TOKEN, OTHER, safeAddress, 1n)]))).kind, "transfer");
+test("a transfer of the Safe to itself is not an expense", async t => {
+  assert.deepEqual((await effect(t, operation([transferLog(TOKEN, safeAddress, safeAddress, 5n)]))).transfers.map(leg => leg.direction), ["self"]);
+});
+
+test("without the start of the execution there is no effect, and the receipt stays verified", async t => {
+  const found = logged();
+  found.logs.unshift(transferLog(TOKEN, safeAddress, OTHER, 5n));
+  const { client } = await reported(t, found);
+  const [row] = await client.receipts().then(result => result.receipts);
+  assert.deepEqual([row.verified, row.effect], [true, undefined]);
+});
+
+test("an unreadable transfer log removes the effect, not the verification", async t => {
+  const bad = transferLog(TOKEN, safeAddress, OTHER, 5n);
+  bad.data = `0x${"zz".repeat(32)}`;
+  const { client } = await reported(t, operation([bad]));
+  const [row] = (await client.receipts()).receipts;
+  assert.deepEqual([row.verified, row.effect], [true, undefined]);
+});
+
+test("a recorded Sepolia swap: validation logs and the bundler payment are left out", () => {
+  const { logs } = recorded;
+  const own = logs.findLast(log => log.address.toLowerCase() === PINNED.entryPoint.toLowerCase() && log.topics[0] === EVENT_TOPIC);
+  const found = effectOf(logs, own, `0x${own.topics[2].slice(26)}`, own.topics[1], true);
+  assert.deepEqual(found.transfers.map(leg => [leg.token.slice(0, 6), leg.direction, leg.amount]),
+    [["native", "out", "100000000000000"], ["0x1c7d", "in", "4706251"]]);
+  assert.equal(found.kind, "transfer");
 });
 
 test("transfers of another operation in the same transaction are not ours", async t => {
@@ -312,7 +340,7 @@ test("a deployment is read from the validation phase; a token with an indexed id
   assert.deepEqual(await effect(t, operation([nft], { before: [deployedLog(HASH, safeAddress)] })), { kind: "deploy", deployed: true, transfers: [] });
 });
 
-test("a failed operation moved nothing", async t => {
+test("a failed operation lists no transfers", async t => {
   assert.deepEqual(await effect(t, operation([transferLog(TOKEN, safeAddress, OTHER, 5n)], { success: false }), false),
     { kind: "failed", deployed: false, transfers: [] });
 });
@@ -324,6 +352,19 @@ test("an unverified receipt has no effect", async t => {
 test("a transfer logged by the system address is native ETH", async t => {
   const system = "0xfffffffffffffffffffffffffffffffffffffffe";
   const found = await effect(t, operation([transferLog(system, safeAddress, OTHER, 5n), transferLog(TOKEN, OTHER, safeAddress, 9n)]));
-  assert.equal(found.kind, "swap");
   assert.deepEqual(found.transfers.map(leg => leg.token), ["native", TOKEN]);
+});
+
+test("a userOpHash finds an old receipt, in any case, and only it is verified", async t => {
+  const { client, state, rpc } = await setup(t);
+  const old = `0x${"cc".repeat(32)}`;
+  state.receiptRows = Array.from({ length: 22 }, (_, index) => {
+    const row = receipt(index ? HASH : old);
+    row.receipt.receipt = { transactionHash: `0x${index.toString(16).padStart(64, "0")}`, blockNumber: `${100 + index}n` };
+    return row;
+  });
+  const found = await client.receipts({ userOpHash: `0x${"CC".repeat(32)}` });
+  assert.deepEqual([found.receipts.map(row => row.blockNumber), found.omitted], [["100"], 0]);
+  assert.equal(rpc().filter(call => call.method === "eth_getTransactionReceipt").length, 1);
+  assert.deepEqual(await client.receipts({ userOpHash: `0x${"dd".repeat(32)}` }), { receipts: [], omitted: 0 });
 });

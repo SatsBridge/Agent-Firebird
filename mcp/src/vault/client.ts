@@ -309,10 +309,12 @@ export class VaultClient {
     const check = await this.readSafe(batch.session).catch(() => undefined);
     return { ...result, address: batch.session.address, deployed: check?.deployed ?? null };
   }
-  async receipts() {
+  /** Newest first. Rows are chosen before the check, so an old one can be asked for by hash. */
+  async receipts({ userOpHash, limit = 20 }: { userOpHash?: string | undefined; limit?: number | undefined } = {}) {
     const { address: safe } = await this.session.login();
-    const rows = (await this.backendReceipts()).sort((a, b) => Number(BigInt(b.blockNumber) - BigInt(a.blockNumber)));
-    return this.verified(safe, rows);
+    const rows = (await this.backendReceipts()).filter(row => !userOpHash || same(row.userOpHash, userOpHash))
+      .sort((a, b) => Number(BigInt(b.blockNumber) - BigInt(a.blockNumber)));
+    return { receipts: await this.verified(safe, rows.slice(0, limit)), omitted: Math.max(rows.length - limit, 0) };
   }
   private async verified(safe: string, rows: ReportedReceipt[]) {
     const results = await this.chain.verifyReceipts(safe, rows);

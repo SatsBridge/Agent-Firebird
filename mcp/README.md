@@ -182,7 +182,7 @@ Limits:
   spent. Sandwiching is bounded by the floor.
 - A pool can leave input unused; the cleanup calls take back the allowance and
   the native coin. `max_daily` counts the whole `amountIn`.
-- The `effect` of a verified receipt lists the transfers of the Safe, so the
+- The `effect` of a verified receipt lists the transfer logs of the Safe, so the
   received `tokenOut` is there.
 
 ### Approval
@@ -439,15 +439,19 @@ tools do not depend on it.
   `pending` (Helios has no answer yet; normal for about a minute) or
   `out_of_window` (older than 8191 blocks, about 27 hours). `finalized` tells
   whether the block is final. A mismatch is written to the vault audit as
-  `receipt_mismatch`. `get_receipts` verifies at most 20 rows, newest first,
-  within 60 s. The check never changes the `status` of `commit`.
-- A verified row has `effect`, read from the logs of the Helios receipt between
-  the previous operation boundary of the EntryPoint and the event of this
-  operation: `kind` (`call`, `deploy`, `swap`, `transfer` or `failed`),
-  `deployed`, and `transfers` (`token`, `direction`, `amount` in base units,
-  `counterparty`). Only transfers to or from the Safe are listed. An ERC-20 log
-  is what the token contract emitted. `token` is `native` for ETH, which Sepolia
-  logs from the system address `0xff..fe`; gas is not listed.
+  `receipt_mismatch`. `get_receipts` takes `userOpHash` and `limit` (default and most
+  20), returns `receipts`, newest first, and `omitted`, and verifies the
+  returned rows within 60 s. The check never changes the `status` of `commit`.
+- A verified row may have `effect`, read from the logs of the Helios receipt
+  between the previous operation boundary of the EntryPoint and the event of
+  this operation: `kind` (`call`, `deploy`, `transfer` or `failed`),
+  `deployed`, and `transfers` (`token`, `direction` `in`, `out` or `self`,
+  `amount` in base units, `counterparty`). Only transfers to or from the Safe
+  are listed. `token` is `native` for ETH, which Sepolia logs from the system
+  address `0xff..fe`; gas is not listed. A log is what the emitting token says:
+  `verified` confirms the receipt, not the token, and the list is no proof of a
+  balance. A `failed` operation lists nothing, yet its fee is spent. Without the
+  start of the execution in the logs there is no `effect`.
 - `commit.intent` in `audit.jsonl` records the block of the check.
 - Balances: the native balance and that of every listed token that a call goes
   to are read at one block and judged by the policy. A batch that moves more

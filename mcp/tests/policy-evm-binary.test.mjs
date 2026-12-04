@@ -52,6 +52,11 @@ test("the default policy allows no batch, and nothing reaches the backend", { sk
 
 const holds = async state => JSON.parse(await readFile(`${state}/evm-holds.json`, "utf8")).holds;
 
+test("the policy engine accepts the get_receipts filters", { skip }, async t => {
+  const { ok } = await start(t);
+  assert.deepEqual(await ok("get_receipts", { userOpHash: `0x${"dd".repeat(32)}`, limit: 1 }), { receipts: [], omitted: 0 });
+});
+
 test("a listed transfer is prepared, committed, held and replayed without a difference", { skip }, async t => {
   const { ok, refused, prepares, commit, state: server, dir } = await start(t);
   const state = `${dir}/state`;

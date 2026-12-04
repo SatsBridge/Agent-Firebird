@@ -213,7 +213,7 @@ test("receipts omit sensitive metadata and refuse malformed records and redirect
   const { client, state } = await setup(t);
   const plan = await client.prepare(calls);
   state.receiptRows = [receipt(plan.userOpHash), { receiptType: "transaction", password: "private-token" }];
-  assert.equal((await client.receipts()).length, 1);
+  assert.equal((await client.receipts()).receipts.length, 1);
   state.receiptRows = [{ receiptType: "userOp", receipt: {} }];
   await assert.rejects(client.receipts(), /Unreadable/);
   assert.equal((await client.commit(plan.accAbstOpK1, 0)).status, "pending");
