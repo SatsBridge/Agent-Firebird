@@ -652,3 +652,38 @@ against Helios. A `min_rate` above the quote gave `swap_rate_below_floor`. With
 gave `swap_floor_too_low`, with nothing signed or paid. The native daily limit
 of that policy was raised in a temporary copy for one swap, because an earlier
 transfer of the day had used it.
+
+## Funding summary, receipt effects and stdio bridge, 2026-12-04
+
+New: `get_funding_info` and the funding warning of `create_invoice`, the
+`effect` of a verified receipt, a `userOpHash` and `limit` filter of
+`get_receipts`, a wait for the chain check within `commit`, the stdio bridge
+`dist/bridge.js`, the desktop bundle `mcp/mcpb` and `scripts/connect-stdio.sh`.
+The bridge keeps the bearer token inside the `mcp` container; no client
+configuration holds it. This changes row 9 of the second review: HTTP and the
+stdio bridge are adopted.
+
+Verified on 2026-12-04 before the push: 509 tests in the Docker test stage, the
+4 script tests on the host (the image has no bash), live `get_funding_info` and
+`get_receipts` through the bundle, and `vault_status` on the running stack.
+
+Verified on 2026-12-04 after the push, with two tests added for the
+LNURL-auth request of the Phoenixd client:
+
+- Unit and MCP tests in the Docker test stage: 516 pass, 4 skipped (the script
+  tests, which pass on the host). Lines: `phoenixd/client`, `server` and the
+  vault modules 100%, total 99.56%; branches 96.4%. `npm audit --omit=dev`
+  reports zero vulnerabilities. gitleaks over the history finds nothing.
+- Compose smoke from a copy of the repository, with its own project, secrets,
+  volumes, ports and image names: passed. `dist/bridge.js --check` answers with
+  25 tools. `scripts/build-mcpb.sh` builds a bundle of the manifest and the
+  launcher.
+- Live on Sepolia and testnet3, one swap of 0.1 USDC to WETH: the fee was
+  10 sat and 4 sat routing. One `commit` with `waitMs` 60000 returned
+  `committed`, `verified: true` and an `effect` with both token transfers.
+  `get_receipts` with the `userOpHash` returned the same row, and the vault
+  balances changed by the amounts of the `effect` (transaction
+  `0x81f20f58aae284075b622d6bc6b9c94e6f903dbf62e9e23395350dc334bc41f2`).
+- An earlier `commit` of the same swap, made after its deadline, got
+  `swap_deadline`; nothing was paid. The first `prepare_swap` of the run got
+  `evm_state_unavailable`; the next call succeeded.

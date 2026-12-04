@@ -1,6 +1,6 @@
 import { afterEach, test } from "node:test";
 import assert from "node:assert/strict";
-import { PhoenixdClient, PaymentFailedError, PaymentUnknownError } from "../dist/phoenixd/client.js";
+import { PhoenixdClient, PhoenixdError, PaymentFailedError, PaymentUnknownError } from "../dist/phoenixd/client.js";
 
 const originalFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = originalFetch; });
@@ -223,4 +223,19 @@ test("outgoing history carries on-chain transaction IDs", async () => {
   const [row] = await client().listOutgoing();
   assert.equal(row.txId, txId);
   assert.equal(row.routingFeeSat, 300);
+});
+
+test("lnurlauth posts the LNURL once as a form", async () => {
+  const requests = [];
+  globalThis.fetch = async (url, init) => {
+    requests.push([url.toString(), init.method, init.body.toString()]);
+    return new Response(JSON.stringify("authentication success"));
+  };
+  await client().lnurlAuth("lnurl1a&b");
+  assert.deepEqual(requests, [["http://phoenixd:9740/lnurlauth", "POST", "lnurl=lnurl1a%26b"]]);
+});
+
+test("a refused lnurlauth rejects", async () => {
+  stub("failure", 500);
+  await assert.rejects(client().lnurlAuth("lnurl1"), PhoenixdError);
 });
