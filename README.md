@@ -298,7 +298,19 @@ The `phoenixd` service is built from branch `firebird` of
 [SatsBridge/phoenixd](https://github.com/SatsBridge/phoenixd), a fork of
 [ACINQ/phoenixd](https://github.com/ACINQ/phoenixd) (Apache-2.0). The fork is
 for LNURL features and small Firebird changes. At this time it is upstream
-`v0.9.3` plus a notes file (`FIREBIRD.md`), with no code changes.
+`v0.9.3` plus the LNURL-auth hardening for LNURL-AA vaults (commit `41596e0`):
+a legacy refusal list on `POST /lnurlauth` and the new `POST /lnurlauth/safeop`.
+Both work only with `--lnurl-aa-policy-file`. Without that option the fork
+acts as upstream.
+
+- The stack starts phoenixd **without** a policy file. The vault host
+  `mcp.satsbridge.com` does not yet send the login preimage
+  (`_ext_sb_k1pre`), so a policy that lists it refuses every vault login.
+  Add the policy after the vault sends the preimage and the MCP calls
+  `/lnurlauth/safeop` (step 8 of the fork's hardening plan).
+- `scripts/compare-phoenixd.sh` compares the fork image with the stock image on
+  three new testnet3 wallets with one seed, one after the other. It pays
+  nothing. Results: [phoenixd fork verification](docs/phoenixd-fork-verification.md).
 
 - `phoenixd/Dockerfile` follows the upstream Dockerfile. It builds one commit,
   set in `PHOENIXD_COMMIT`. To use a new fork commit, change that value and

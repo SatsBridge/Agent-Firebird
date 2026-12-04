@@ -1,0 +1,77 @@
+# Fork against stock: three new testnet3 wallets with one seed. Used by
+# scripts/compare-phoenixd.sh, which runs only one of them at a time (one
+# seed in two running instances makes them fight for the LSP connection).
+# Not part of the stack.
+#
+# stock   - acinq/phoenixd:0.9.3
+# fork    - the fork image, no LNURL-AA policy (must act as upstream)
+# policy  - the fork image with the policy that compare.mjs writes
+name: firebird-compare
+
+x-phoenixd: &phoenixd
+  read_only: true
+  tmpfs:
+    - /tmp
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+  secrets:
+    - compare_password
+    - compare_seed
+  healthcheck:
+    test: ["CMD", "bash", "-c", "echo > /dev/tcp/127.0.0.1/9740"]
+    interval: 5s
+    timeout: 2s
+    retries: 30
+    start_period: 10s
+
+services:
+  stock:
+    <<: *phoenixd
+    # acinq/phoenixd:0.9.3 (multi-arch index)
+    image: acinq/phoenixd@sha256:f5cbe046104b430052438668b2383416fe1df3c1d808fea1eb76dc139144a32b
+    command: &args
+      - --chain=testnet
+      - --seed-path=/run/secrets/compare_seed
+      - --http-password-file=/run/secrets/compare_password
+      - --http-password-limited-access-file=/run/secrets/compare_password
+    ports:
+      - "127.0.0.1:19741:9740"
+    volumes:
+      - stock_data:/phoenix/.phoenix
+
+  fork:
+    <<: *phoenixd
+    image: agent-firebird-phoenixd:0.9.3-firebird
+    command: *args
+    ports:
+      - "127.0.0.1:19742:9740"
+    volumes:
+      - fork_data:/phoenix/.phoenix
+
+  policy:
+    <<: *phoenixd
+    image: agent-firebird-phoenixd:0.9.3-firebird
+    command:
+      - --chain=testnet
+      - --seed-path=/run/secrets/compare_seed
+      - --http-password-file=/run/secrets/compare_password
+      - --http-password-limited-access-file=/run/secrets/compare_password
+      - --lnurl-aa-policy-file=/etc/firebird/lnurl-aa-policy.json
+    ports:
+      - "127.0.0.1:19743:9740"
+    volumes:
+      - policy_data:/phoenix/.phoenix
+      - ${COMPARE_DIR:?}/lnurl-aa-policy.json:/etc/firebird/lnurl-aa-policy.json:ro
+
+volumes:
+  stock_data:
+  fork_data:
+  policy_data:
+
+secrets:
+  compare_password:
+    file: ${COMPARE_DIR:?}/password
+  compare_seed:
+    file: ${COMPARE_DIR:?}/seed

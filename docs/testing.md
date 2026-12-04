@@ -14,6 +14,7 @@ Dated results are in the [security and verification log](mcp-security-review.md)
 | 4. Live Lightning E2E | `docker compose --profile e2e run --rm --build mcp-e2e` | Testnet3 | About 30 sat routing fees; amounts move between the test wallets | Each change to a payment tool |
 | 5. Ethereum CLI | `docker compose --profile vault-test run --rm eth-wallet ...` | Sepolia | Only `send` | Each change to the CLI |
 | 6. Live vault flow | Manual steps in the [README](../README.md#ethereum-vault-test-profile) | Testnet3, Sepolia | Yes | When an lnurl2evm testnet3 deployment is available |
+| 7. phoenixd fork vs stock | `docker compose build phoenixd mcp && scripts/compare-phoenixd.sh` | Testnet3, lnurl2evm vault | No (LNURL-auth logins only) | Each change of `PHOENIXD_COMMIT`; results in [phoenixd-fork-verification.md](phoenixd-fork-verification.md) |
 
 ## 1. Unit and MCP tests
 

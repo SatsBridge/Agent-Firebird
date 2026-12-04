@@ -13,12 +13,13 @@
 ARG BUILD_IMAGE=eclipse-temurin:21-jdk-jammy@sha256:d8f38a1b0dd10ea48bfdd161614157d29ef6154ca86371446dcd54cadcda8faf
 # debian:bookworm-slim, pinned by digest (the upstream runtime base)
 ARG RUNTIME_IMAGE=debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+# Branch firebird: upstream v0.9.3 + LNURL-auth hardening (FIREBIRD.md).
+ARG PHOENIXD_COMMIT=41596e01d9d7fa6ab00077b5a67356eec287fd58
 
 FROM --platform=$BUILDPLATFORM ${BUILD_IMAGE} AS build
 ARG TARGETARCH
 ARG PHOENIXD_REPO=https://github.com/SatsBridge/phoenixd.git
-# Branch firebird: upstream v0.9.3 + FIREBIRD.md.
-ARG PHOENIXD_COMMIT=41596e01d9d7fa6ab00077b5a67356eec287fd58
+ARG PHOENIXD_COMMIT
 RUN apt-get update \
     && apt-get install -y --no-install-recommends git \
     && rm -rf /var/lib/apt/lists/*
@@ -44,7 +45,7 @@ RUN --mount=type=cache,target=/root/.gradle \
     && cp build/bin/*/phoenix-cliReleaseExecutable/phoenix-cli.kexe /out/phoenix-cli
 
 FROM ${RUNTIME_IMAGE}
-ARG PHOENIXD_COMMIT=f4ca6b897155f30ea6b3efc95638edbad60b5aa3
+ARG PHOENIXD_COMMIT
 LABEL org.opencontainers.image.title="phoenixd-firebird" \
       org.opencontainers.image.source="https://github.com/SatsBridge/phoenixd" \
       org.opencontainers.image.revision="${PHOENIXD_COMMIT}"
