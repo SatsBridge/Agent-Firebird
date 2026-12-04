@@ -314,6 +314,13 @@ until a restart, so 128 settled operations blocked `prepare_batch`. Parallel
 - Unsettled and signed operations keep their places. Removal of expired
   unsigned batches is unchanged.
 
+Later change, same day: a signed operation with an unpaid fee is removed 35
+minutes after prepare, when Phoenixd reports the fee payment as failed, or has no
+record of a payment that was never left unresolved. The backend drops an unpaid
+operation after about 31 minutes; the signature has no expiry on chain, so a
+hostile backend is not covered. `commit` and `prepare_batch` then refuse the
+operation. Verified: unit and MCP tests (269). Not run: a live vault flow.
+
 After a restart the identifiers are gone, as the batches are. The result of a
 completed operation is no longer available from `commit`: use `get_receipts` and
 `audit.jsonl`, which are not guaranteed to hold it.

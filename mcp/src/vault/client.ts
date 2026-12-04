@@ -23,7 +23,7 @@ export type VaultOptions = {
 };
 type Batch = {
   response: Prepared; session: Snapshot; calls: WireCall[]; paymentHash: string;
-  feeSat: number; expiresAt: number; attempted: boolean; paid: boolean;
+  feeSat: number; preparedAt: number; expiresAt: number; attempted: boolean; paid: boolean;
   signature?: "requested" | "done";
   inFlight?: Promise<unknown> | undefined;
 };
@@ -33,11 +33,14 @@ const receiptSchema = z.object({ receiptType: z.literal("userOp"), receipt: z.ob
   receipt: z.object({ transactionHash: hash, blockNumber: uint }),
 }) });
 
-// A signed operation has no expiry here, whatever happens to its fee payment.
-function replayWarning({ signature }: Batch): string {
+const DROPPED = "Operation expired unpaid and the backend has dropped it; it is not signed or paid again. Prepare a new one.";
+// The backend forgets an unpaid operation after 31 minutes; the signature itself never expires.
+const UNPAID_LIFETIME_MS = 35 * 60_000;
+function replayWarning({ signature, paid }: Batch): string {
   if (!signature) return "";
   const lead = signature === "done" ? " The" : " A signature was requested: if it reached the backend, the";
-  return `${lead} signed operation can still execute; preparing the same transfer again risks executing it twice.`;
+  const expiry = paid ? "" : " The backend drops it about 31 minutes after prepare while the fee is unpaid.";
+  return `${lead} signed operation can still execute; preparing the same transfer again risks executing it twice.${expiry}`;
 }
 
 // Phoenixd reports the invoice lifetime, so compute the absolute deadline from BOLT11.
@@ -73,6 +76,7 @@ export class VaultClient {
   // shortcut: batches and commit locks are per process; add durable recovery for unattended restarts.
   private readonly batches = new Map<string, Batch>();
   private readonly completed = new Set<string>();
+  private readonly dropped = new Set<string>();
   constructor(private readonly phoenixd: PhoenixdClient, private readonly options: VaultOptions) {
     serviceUrl(options.base);
     serviceUrl(options.rpc);
@@ -152,10 +156,24 @@ export class VaultClient {
   private requireCapacity(): void {
     if (this.batches.size >= 128) throw new VaultError("Prepared batch capacity reached. Reconcile outstanding operations or restart after review.");
   }
+  private async dropIfDead(key: string, batch: Batch): Promise<void> {
+    const status = await this.phoenixd.getOutgoingByHash(batch.paymentHash).catch(() => undefined);
+    if (!status || batch.inFlight || this.batches.get(key) !== batch) return;
+    if (status.status === "succeeded") batch.paid = true;
+    else if (status.status === "failed" || (status.status === "none" && !batch.attempted)) {
+      this.dropped.add(key);
+      this.batches.delete(key);
+    }
+  }
   async prepare(calls: WireCall[]) {
     const checked = z.array(wireCall).min(1).max(20).parse(calls);
     // Bound retained state without ever evicting an attempted payment.
-    for (const [key, batch] of this.batches) if (!batch.signature && !batch.inFlight && batch.expiresAt < Date.now()) this.batches.delete(key);
+    for (const [key, batch] of this.batches) {
+      if (batch.inFlight) continue;
+      if (!batch.signature) {
+        if (batch.expiresAt < Date.now()) this.batches.delete(key);
+      } else if (!batch.paid && Date.now() - batch.preparedAt >= UNPAID_LIFETIME_MS) await this.dropIfDead(key, batch);
+    }
     this.requireCapacity();
     const session = await this.session.login();
     refuseSelfCall(checked, session.address);
@@ -173,10 +191,11 @@ export class VaultClient {
       && (!Number.isSafeInteger(invoice.expirySeconds) || invoice.expirySeconds <= 0)) throw new VaultError("Fee invoice expired.");
     const key = response.accAbstOpK1.replace(/^0x/, "").toLowerCase();
     if (this.completed.has(key)) throw new VaultError(COMPLETED);
+    if (this.dropped.has(key)) throw new VaultError(DROPPED);
     if (this.batches.has(key)) throw new VaultError("Operation already prepared. Use its existing commit identifier.");
     const expiresAt = Math.min(invoiceDeadline(response.feeInvoiceLn), Date.now() + 300_000) - 5000;
     const batch: Batch = { response, session, calls: checked, paymentHash: invoice.paymentHash,
-      expiresAt, feeSat: Math.ceil(invoice.amount! / 1000), attempted: false, paid: false };
+      preparedAt: Date.now(), expiresAt, feeSat: Math.ceil(invoice.amount! / 1000), attempted: false, paid: false };
     this.requireCapacity();
     this.batches.set(key, batch);
     this.session.token = response.authToken;
@@ -205,6 +224,7 @@ export class VaultClient {
   async commit(k1: string, waitMs = 30_000): Promise<unknown> {
     const key = k1.replace(/^0x/, "").toLowerCase();
     if (this.completed.has(key)) throw new VaultError(COMPLETED);
+    if (this.dropped.has(key)) throw new VaultError(DROPPED);
     const batch = this.batches.get(key);
     if (!batch) throw new VaultError("Unknown prepared operation. After a restart, reconcile audit.jsonl, get_outgoing_by_hash and get_receipts before preparing again.");
     batch.inFlight ??= this.runCommit(key, batch, waitMs).catch((error: unknown) => {

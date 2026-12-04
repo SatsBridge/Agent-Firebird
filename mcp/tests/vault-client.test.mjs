@@ -522,6 +522,97 @@ test("128 signed unsettled operations keep their places after expiry", async t =
   assert.deepEqual([...statuses], ["pending", "payment_unknown", "payment_failed"]);
   later(t);
   await assert.rejects(client.prepare(nth(128)), CAPACITY);
+  aged(t, 36);
+  state.paymentStatus = { status: "failed" };
+  const plans = await Promise.all(Array.from({ length: 4 }, (_, index) => client.prepare(nth(200 + index))));
+  assert.equal(plans.length, 4);
+});
+const DROPPED = /expired unpaid.*not signed or paid again/;
+const aged = (t, minutes) => {
+  const now = Date.now;
+  t.mock.method(Date, "now", () => now() + minutes * 60_000);
+};
+async function signedUnpaid({ client, state }, wanted = calls, error = new PaymentFailedError("refused", paymentHash)) {
+  const plan = await client.prepare(wanted);
+  state.paymentStatus = { status: "none" };
+  state.payError = error;
+  await client.commit(plan.accAbstOpK1, 0).catch(() => {});
+  state.payError = undefined;
+  return plan;
+}
+for (const [name, error, status, dropped] of [
+  ["a definite failure", new PaymentFailedError("refused", paymentHash), { status: "failed" }, true],
+  ["a payment never recorded", new PaymentFailedError("refused", paymentHash), { status: "none" }, true],
+  ["an unknown payment that finally failed", new Error("timeout"), { status: "failed" }, true],
+  ["an unknown payment with no record", new Error("timeout"), { status: "none" }, false],
+  ["a pending payment", new Error("timeout"), { status: "pending" }, false],
+  ["an invoice paid elsewhere", new PaymentFailedError("refused", paymentHash), { status: "succeeded", sentSat: 11, routingFeeSat: 1 }, false],
+  ["a failed lookup", new PaymentFailedError("refused", paymentHash), undefined, false],
+]) {
+  test(`a signed batch after 35 minutes: ${name} ${dropped ? "is dropped" : "is kept"}`, async t => {
+    const vault = await setup(t);
+    const { client, state } = vault;
+    const plan = await signedUnpaid(vault, calls, error);
+    aged(t, 36);
+    if (status) state.paymentStatus = status;
+    else state.lookupError = true;
+    assert.ok((await client.prepare(nth(1))).accAbstOpK1);
+    state.lookupError = false;
+    const signs = state.signs, payments = state.payments;
+    const outcome = await client.commit(plan.accAbstOpK1, 0).then(result => result.status, reason => reason.message);
+    if (dropped) assert.match(outcome, DROPPED);
+    else assert.doesNotMatch(outcome, DROPPED);
+    assert.equal(state.signs, signs);
+    assert.equal(state.payments, payments);
+  });
+}
+test("a signed batch is kept before 35 minutes", async t => {
+  const vault = await setup(t);
+  const plan = await signedUnpaid(vault);
+  aged(t, 34);
+  vault.state.paymentStatus = { status: "failed" };
+  await vault.client.prepare(nth(1));
+  await assert.rejects(vault.client.commit(plan.accAbstOpK1, 0), MAY_EXECUTE);
+});
+test("a batch whose signature request failed is dropped after 35 minutes", async t => {
+  const { client, state } = await setup(t);
+  const plan = await client.prepare(calls);
+  state.signError = new Error("timeout");
+  await assert.rejects(client.commit(plan.accAbstOpK1, 0), MAY_EXECUTE);
+  state.signError = undefined;
+  aged(t, 36);
+  await client.prepare(nth(1));
+  await assert.rejects(client.commit(plan.accAbstOpK1, 0), DROPPED);
+});
+test("a busy signed batch is not dropped", async t => {
+  const vault = await setup(t);
+  const { client, state, phoenixd } = vault;
+  const plan = await signedUnpaid(vault);
+  const lookup = phoenixd.getOutgoingByHash;
+  let release, joined;
+  const gate = new Promise(resolve => { release = resolve; });
+  phoenixd.getOutgoingByHash = async hash => {
+    phoenixd.getOutgoingByHash = lookup;
+    await gate;
+    return lookup(hash);
+  };
+  joined = client.commit(plan.accAbstOpK1, 0).catch(reason => reason.message);
+  aged(t, 36);
+  state.paymentStatus = { status: "failed" };
+  await client.prepare(nth(1));
+  release();
+  assert.doesNotMatch(await joined, DROPPED);
+  await assert.rejects(client.commit(plan.accAbstOpK1, 0), MAY_EXECUTE);
+});
+test("a dropped operation cannot be prepared again, with a new fee invoice either", async t => {
+  const vault = await setup(t);
+  await signedUnpaid(vault);
+  aged(t, 36);
+  vault.state.paymentStatus = { status: "failed" };
+  vault.state.preparePatch = {};
+  const signs = vault.state.signs;
+  await assert.rejects(vault.client.prepare(calls), DROPPED);
+  assert.equal(vault.state.signs, signs);
 });
 test("parallel prepares near the limit do not exceed it", async t => {
   const { client, state } = await setup(t);

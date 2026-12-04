@@ -134,7 +134,11 @@ an audit write can fail.
 
 A process holds at most 128 operations that are not completed; then
 `prepare_batch` is refused. An expired operation that was never signed or paid
-is removed. Unsettled and signed operations keep their places.
+is removed. A signed operation with an unpaid fee is removed 35 minutes after
+`prepare_batch`, by a later `prepare_batch` that finds the payment failed, or
+never sent: the backend drops an unpaid operation after about 31 minutes. The
+signature itself never expires, so this gives no protection against a hostile
+backend. Paid, pending and unknown payments keep their places.
 
 Prepared batches and the identifiers of completed operations live only in their
 MCP process. Keep the same stdio session between prepare and commit. After a
