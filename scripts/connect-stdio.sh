@@ -179,8 +179,9 @@ register() {
       ;;
   esac
 
-  verdict "$client" && [ "$state" = same ] ||
+  if ! verdict "$client" || [ "$state" != same ]; then
     die "the $client entry is not what was registered; check its configuration"
+  fi
   warn_shadows
   check_exchange || die "$client is registered, but the server did not answer"
 }
