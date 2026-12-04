@@ -8,7 +8,7 @@ ARG GO_IMAGE=golang:1.26-alpine@sha256:ecb67f987aa1a57794c91d19ade7ae0209f2f0f54
 FROM --platform=$BUILDPLATFORM ${GO_IMAGE} AS policygate
 ARG TARGETARCH
 ARG POLICYGATE_REPO=https://github.com/SatsBridge/PolicyApprovalGate.git
-ARG POLICYGATE_COMMIT=96919d95271637feab4fd4ea6fe879768bc6c399
+ARG POLICYGATE_COMMIT=31ff3eca4549b63426f4907287fbff64f9e19afa
 # hadolint ignore=DL3018
 RUN apk add --no-cache git
 WORKDIR /src

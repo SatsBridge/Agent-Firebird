@@ -14,6 +14,7 @@ const abi = parseAbi([
   "function getOwners() view returns (address[])",
   "function getThreshold() view returns (uint256)",
   "function getModulesPaginated(address start, uint256 pageSize) view returns (address[], address)",
+  "function balanceOf(address owner) view returns (uint256)",
 ]);
 const blockHash = `0x${"cd".repeat(32)}`;
 const quantity = value => `0x${BigInt(value).toString(16)}`;
@@ -22,7 +23,7 @@ export function chainState() {
   return { version: "helios-0.12.1", age: 0, head: 200, finalized: 150, down: false, hang: new Set(), fail: new Set(), code: RUNTIME,
     singleton: PINNED.safeSingletonAddress, owners: rawSafe.owners.map(owner => owner.address), threshold: 2n,
     modules: [PINNED.safe4337ModuleAddress], next: SENTINEL, guard: zeroHash, handler: PINNED.safe4337ModuleAddress,
-    receipts: new Map() };
+    receipts: new Map(), balance: 10n ** 18n, tokens: new Map() };
 }
 export function eventLog({ userOpHash, sender, success = true, cost = 443475000n, used = 443475n, address = PINNED.entryPoint, block = 123 }) {
   return { block, logs: [{ address, topics: [EVENT_TOPIC, userOpHash, pad(sender), pad(zeroAddress)],
@@ -46,8 +47,13 @@ export function chainResult(chain, { method, params }) {
       if (slot === BigInt(HANDLER_SLOT)) return pad(chain.handler);
       throw new Error("unexpected slot");
     }
+    case "eth_getBalance": return params[1] === "finalized" ? "0x123" : quantity(chain.balance);
     case "eth_call": {
       const selector = params[0].data.slice(0, 10);
+      if (selector === toFunctionSelector("balanceOf(address)")) {
+        const held = chain.tokens.get(params[0].to.toLowerCase());
+        return held === undefined ? "0x" : encodeFunctionResult({ abi, functionName: "balanceOf", result: held });
+      }
       const [functionName, result] = selector === toFunctionSelector("getOwners()") ? ["getOwners", chain.owners]
         : selector === toFunctionSelector("getThreshold()") ? ["getThreshold", chain.threshold]
         : ["getModulesPaginated", [chain.modules, chain.next]];

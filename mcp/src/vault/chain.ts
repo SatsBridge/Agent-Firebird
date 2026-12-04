@@ -1,5 +1,5 @@
 import {
-  createPublicClient, decodeAbiParameters, http, keccak256, pad, parseAbi, TransactionReceiptNotFoundError, zeroHash,
+  createPublicClient, decodeAbiParameters, erc20Abi, http, keccak256, pad, parseAbi, TransactionReceiptNotFoundError, zeroHash,
   type Address, type Hex,
 } from "viem";
 import { sepolia } from "viem/chains";
@@ -18,6 +18,7 @@ const RECEIPT_WINDOW = 8191n;
 const MAX_VERIFIED = 20;
 
 export type SafeCheck = { block: bigint; deployed: boolean; owners: readonly Address[]; mismatch?: string };
+export type ChainBalances = { block: string; balances: Record<string, string> };
 export type ReportedReceipt = {
   userOpHash: string; success: boolean; actualGasUsed: string; actualGasCostWei: string; transactionHash: string; blockNumber: string;
 };
@@ -86,6 +87,26 @@ export class ChainVerifier {
     if (await guard !== zeroHash) return { ...read, mismatch: "guard" };
     if ((await handler)?.toLowerCase() !== word(PINNED.safe4337ModuleAddress)) return { ...read, mismatch: "fallbackHandler" };
     return read;
+  }
+
+  /** Balances in base units at one fresh block. Never throws: what cannot be read is left out. */
+  async balances(safe: Address, tokens: readonly Address[]): Promise<ChainBalances | undefined> {
+    const deadline = Date.now() + this.checkMs;
+    try {
+      const { client, number: blockNumber } = await within(this.checkMs, this.head());
+      const balances: Record<string, string> = {};
+      const read = async (asset: string, work: Promise<bigint>) => {
+        try { balances[asset] = String(await within(deadline - Date.now(), work)); } catch { /* The policy decides without it. */ }
+      };
+      await Promise.all([
+        read("native", client.getBalance({ address: safe, blockNumber })),
+        ...tokens.map(token => read(token.toLowerCase(),
+          client.readContract({ address: token, abi: erc20Abi, functionName: "balanceOf", args: [safe], blockNumber }))),
+      ]);
+      return { block: String(blockNumber), balances };
+    } catch {
+      return undefined;
+    }
   }
 
   /** Compares backend receipts, newest first, with the chain. Never throws. */

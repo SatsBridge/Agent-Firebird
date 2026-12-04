@@ -133,8 +133,56 @@ for (const [name, edit] of [["enforce", policy => policy], ["observe", policy =>
     const reserved = await holds(`${dir}/state`);
     assert.equal(reserved.length, 1);
     server.chain.age = 600;
-    assert.match((await commit()).text, /evm_state_stale/);
+    // Under enforce the policy refuses first: a stale head gives no balances.
+    assert.match((await commit()).text, name === "observe" ? /evm_state_stale/ : /snapshot_missing/);
     assert.deepEqual((await holds(`${dir}/state`)).map(hold => hold.operation), reserved.map(hold => hold.operation));
     assert.deepEqual([server.signs, server.payments], [2, 1]);
+  });
+}
+
+test("a batch that the Safe cannot cover is neither prepared after a login nor paid", { skip }, async t => {
+  const { ok, refused, prepares, state: server, dir } = await start(t);
+  server.chain.balance = 999n;
+  // Without a login there is no Safe to read: nothing is signed for a balance.
+  const plan = await ok("prepare_batch", send("1000"));
+  const signs = server.signs;
+  const reached = prepares();
+  assert.equal(await refused("prepare_batch", send("1000")), "insufficient_balance");
+  assert.equal(await refused("commit", { accAbstOpK1: plan.accAbstOpK1, waitMs: 0 }), "insufficient_balance");
+  server.chain.balance = 500n;
+  assert.equal(await refused("prepare_batch", { calls: [...send("300").calls, ...send("300").calls] }), "insufficient_balance");
+  assert.deepEqual([server.signs, server.payments, prepares()], [signs, 0, reached]);
+  await assert.rejects(holds(`${dir}/state`), { code: "ENOENT" });
+  const replay = JSON.parse(execFileSync(binary, ["replay", "--log", `${dir}/state/audit.jsonl`]).toString());
+  assert.deepEqual([replay.mismatches, replay.unverifiable], [[], []]);
+});
+
+test("a token balance bounds the sum of the transfers", { skip }, async t => {
+  const token = "0x7777777777777777777777777777777777777777";
+  const { ok, refused, state: server } = await start(t, policy => policy
+    .replace("recipients: []", `recipients: ["${TO}"]`).replace("    assets:\n", `    assets:\n      "${token}": {max_batch: "100", max_daily: "100"}\n`));
+  const move = amount => ({ op: "transfer", asset: token, to: TO, amount });
+  server.chain.tokens.set(token, 10n);
+  await ok("vault_status", {});
+  await ok("prepare_batch", { calls: [move("10")] });
+  assert.equal(await refused("prepare_batch", { calls: [move("6"), move("5")] }), "insufficient_balance");
+  server.chain.tokens.delete(token);
+  assert.equal(await refused("prepare_batch", { calls: [move("1")] }), "snapshot_missing");
+});
+
+for (const mode of ["enforce", "observe"]) {
+  test(`${mode}: a balance that cannot be read is ${mode === "enforce" ? "refused" : "passed"}`, { skip }, async t => {
+    const { ok, call, state: server } = await start(t, policy => policy
+      .replace("recipients: []", `recipients: ["${TO}"]`).replace(/^(\s*)mode: enforce/m, `$1mode: ${mode}`));
+    const plan = await ok("prepare_batch", send("1000"));
+    server.chain.fail.add("eth_getBalance");
+    server.paymentStatus = { status: "none" };
+    server.receiptRows = [receipt(plan.userOpHash)];
+    const result = await call("commit", { accAbstOpK1: plan.accAbstOpK1, waitMs: 0 });
+    if (mode === "observe") assert.equal(JSON.parse(result.text).status, "committed", result.text);
+    else {
+      assert.equal(JSON.parse(result.text).code, "snapshot_missing", result.text);
+      assert.deepEqual([server.signs, server.payments], [1, 0]);
+    }
   });
 }

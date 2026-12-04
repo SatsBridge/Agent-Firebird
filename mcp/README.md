@@ -157,7 +157,7 @@ A refused call is an MCP error with `{code, matched_by, reason}`.
 | `chain_mismatch` | The invoice is for another chain than the node. |
 | `amount_unknown`, `amount_override` | No known amount, or `amountSat` for an invoice that states one. |
 | `duplicate_hash` | The payment hash already has a payment that is not `failed`. |
-| `snapshot_missing` | A value that a rule needs could not be read (Phoenixd or the holds file). |
+| `snapshot_missing` | A value that a rule needs could not be read (Phoenixd, Helios or the holds file). |
 | `invalid_input` | The arguments cannot be judged. |
 | `unknown_tool`, `policy_error` | No rule for the tool, or the policy cannot be used. With `policy_error`, tools of kind `read` still run. |
 | `engine_error` | `policygate` gave no usable answer within 2 s. |
@@ -166,6 +166,7 @@ A refused call is an MCP error with `{code, matched_by, reason}`.
 | `recipient_not_allowed`, `asset_not_allowed` | The recipient or the asset is not listed. |
 | `asset_batch_limit`, `asset_daily_budget` | The batch is over `max_batch`, or does not fit what is left of `max_daily`. |
 | `gas_cap` | A gas value of the operation is over the policy. |
+| `insufficient_balance` | The batch moves more than the Safe holds, by Helios. |
 | `evm_hold_unavailable` | The daily sum of the assets could not be saved, so nothing is signed. |
 | `spend_lock` | Another process holds the spend lock, so this one cannot spend (for example stdio beside HTTP). |
 | `mode_changed` | The policy switched to `paper` during the call. |
@@ -216,6 +217,9 @@ docker compose stop mcp
 docker compose run --rm --no-deps mcp mv /data/policy/audit.jsonl /data/policy/audit-stage1.jsonl
 docker compose up -d --build mcp
 ```
+
+Start a new log the same way when you upgrade to the balance check: a `commit`
+recorded without balances is denied when `replay` decides it again.
 
 ## Verification
 
@@ -308,6 +312,15 @@ tools do not depend on it.
   `receipt_mismatch`. `get_receipts` verifies at most 20 rows, newest first,
   within 60 s. The check never changes the `status` of `commit`.
 - `commit.intent` in `audit.jsonl` records the block of the check.
+- Balances: the native balance and that of every listed token that a call goes
+  to are read at one block and judged by the policy. A batch that moves more
+  (the value of every call, the amounts of the `transfer` calls) is denied with
+  `insufficient_balance`; a needed balance that cannot be read, a stale or
+  stopped Helios included, with `snapshot_missing`, where the mode decides. An
+  unpaid `commit` always needs them. `prepare_batch` reads them only after a
+  login: no login is signed for a balance. This protects the fee and is a
+  heuristic: what the batch brings in does not count, nothing is reserved
+  between batches, and gas is not counted (the paymaster pays it).
 
 The first accepted login pins the Safe and owner in `/data/vault/safe.json`.
 Set `SATSBRIDGE_SAFE_ADDRESS` to an independently verified Safe address to

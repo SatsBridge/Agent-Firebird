@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { InputError, PaymentFailedError, type PaymentSent, type PhoenixdClient } from "../phoenixd/client.js";
+import type { ChainBalances } from "../vault/chain.js";
 import type { VaultClient } from "../vault/client.js";
 import { APPROVAL_MS, ApprovalNeeded, Questions, type Approval } from "./approval.js";
 import { NOT_CONFIGURED, VaultError } from "../vault/lnurl.js";
@@ -40,6 +41,7 @@ type Spend = { paymentHash?: string; operation?: string; invoice?: { chain: stri
 type Outcome = { status: string; sat?: number | undefined; paymentId?: string; ledger: "settle" | "release" | "keep" };
 type Taken = { hash: string; before: Hold | undefined };
 type Admitted = { decision: Decision; taken: Taken | undefined; permit: string | undefined; spend: Spend };
+const BALANCE_RULE = "A batch that moves more than the Safe holds, by Helios, is denied (insufficient_balance). A heuristic: what the batch brings in does not count, nothing is reserved between batches, and gas is paid by the paymaster.";
 const RAW_CALLS = "Of a raw call only the target and the native value are checked: it can still spend tokens or grant rights.";
 
 export type GuardOptions = {
@@ -104,7 +106,9 @@ export class PolicyGuard implements Guard {
       return work({ args, decisionId: decision.decision_id, authorize: async () => {} });
     }
     const approved = call.approval?.answer ? await this.agreed(call.tool, call.approval.answer) : undefined;
-    const admitted = await this.serialize(() => this.admit(call, args, approved));
+    // Read outside the queue: Helios may be slow, and nothing is reserved against a balance.
+    const chain = await this.chainBalances(call.tool, args);
+    const admitted = await this.serialize(() => this.admit(call, args, approved, chain));
     if ("paper" in admitted) return admitted;
     const { decision, taken, permit, spend } = admitted;
     const authorize = async () => {
@@ -153,7 +157,31 @@ export class PolicyGuard implements Guard {
     throw new ApprovalNeeded(question, this.questions.add({ tool: call.tool, digest, matchedBy: decision.matched_by, record }));
   }
 
-  private async admit(call: GuardedCall, args: Record<string, unknown>, approved: string | undefined): Promise<PaperResult | Admitted> {
+  // prepare_batch has a Safe only after a login; no login is signed for a balance.
+  private async chainBalances(tool: string, args: Record<string, unknown>): Promise<ChainBalances | undefined> {
+    const { vault, config } = this.options;
+    if (!vault || (tool !== "prepare_batch" && tool !== "commit")) return undefined;
+    try {
+      let safe: string | undefined, calls: readonly { to: string }[];
+      if (tool === "commit") {
+        const batch = vault.peek(String(args.accAbstOpK1));
+        if (batch.paid) return undefined;
+        ({ safe, calls } = batch);
+      } else {
+        safe = vault.session.current?.address;
+        calls = args.calls as { to: string }[];
+      }
+      if (!safe) return undefined;
+      const targets = new Set(calls.map(call => call.to.toLowerCase()));
+      const assets = Object.keys((await loadPolicy(config))?.mcp.evm.assets ?? {});
+      return await vault.balances(safe, assets.filter(asset => asset !== "native" && targets.has(asset.toLowerCase())));
+    } catch {
+      // The policy then judges without balances.
+      return undefined;
+    }
+  }
+
+  private async admit(call: GuardedCall, args: Record<string, unknown>, approved: string | undefined, chain: ChainBalances | undefined): Promise<PaperResult | Admitted> {
     if (call.kind === "spend" && !this.lock?.held()) {
       throw new PolicyDenied("spend_lock", "", "another process holds the spend lock, so this one cannot spend");
     }
@@ -163,8 +191,9 @@ export class PolicyGuard implements Guard {
     if (call.kind === "spend") ({ state, spend } = await this.read(call, args, mode));
     else {
       if (mode === "observe") state = await this.nodeChain();
-      if (call.tool === "prepare_batch") state.evm = await this.spentEvm(mode);
+      if (call.tool === "prepare_batch") state.evm = { ...await this.spentEvm(mode), ...(chain ? { chain } : {}) };
     }
+    if (call.tool === "commit" && chain) state.evm = { ...state.evm as object, chain };
     if (approved) state.approved = approved;
     let decision = await this.decide(call, args, state);
     if (call.kind === "spend" && decision.code !== "engine_error" && (decision.mode === "paper") !== (mode === "paper")) {
@@ -349,6 +378,7 @@ export class PolicyGuard implements Guard {
     };
     return {
       ...evm,
+      balance_rule: BALANCE_RULE,
       ...(evm.allow_raw_calls ? { raw_calls: RAW_CALLS } : {}),
       ...(spent ? { spent, remaining_daily: Object.fromEntries(Object.entries(evm.assets).map(([asset, limits]) => [asset, left(asset, limits.max_daily)])) } : {}),
     };

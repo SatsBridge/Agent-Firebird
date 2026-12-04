@@ -7,7 +7,7 @@ import { bech32 } from "bech32";
 import { createPublicClient, http } from "viem";
 import { sepolia } from "viem/chains";
 import { PhoenixdClient, PaymentFailedError } from "../phoenixd/client.js";
-import { ChainVerifier, type ReportedReceipt, type SafeCheck } from "./chain.js";
+import { ChainVerifier, type ChainBalances, type ReportedReceipt, type SafeCheck } from "./chain.js";
 import { ownUrl, serviceUrl, VaultError } from "./lnurl.js";
 import { VAULT_INSTANCES, VaultSession, type Snapshot, type VaultInstance } from "./session.js";
 import { address, hash, prepareSchema, refuseSelfCall, same, uint, validatePrepared, wireCall, type Prepared, type WireCall } from "./security.js";
@@ -175,6 +175,10 @@ export class VaultClient {
     const check = await this.readSafe(session).catch(() => undefined);
     return { address: session.address, chainId: 11155111, deployed: check?.deployed ?? null,
       safeState: !check ? "unavailable" : check.mismatch ? `mismatch: ${check.mismatch}` : "ok" };
+  }
+  /** For the policy: nothing is logged in or signed for it. */
+  async balances(safe: string, tokens: readonly string[]): Promise<ChainBalances | undefined> {
+    return this.chain.balances(address.parse(safe), tokens.map(token => address.parse(token)));
   }
   async balance() {
     const session = await this.session.login();

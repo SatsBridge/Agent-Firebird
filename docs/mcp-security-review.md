@@ -378,7 +378,8 @@ The vault now reads the Safe state and the deployment through Helios before
 `prepare_batch` and before every signature of an unpaid batch, and compares
 backend receipts with Helios ([chain checks](../mcp/README.md#chain-checks)).
 This closes backlog item M4. The checks have no mode and no setting. The balance
-check of the Helios plan is not done yet.
+check of the Helios plan was added after them as a policy rule
+(`insufficient_balance`), which the mode can pass.
 
 Spike with Helios 0.12.1 on Sepolia, read only:
 

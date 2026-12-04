@@ -35,6 +35,7 @@ Use Node 24. The test command compiles TypeScript, then runs
 | `tests/approval.test.mjs` | Approval with a fake client of the 2026-07-28 revision and a stub engine: accept, decline, cancel, a late, repeated or unknown answer, a changed operation, a client that cannot be asked, `paper` and `observe`. |
 | `tests/evm.test.mjs` | The `transfer` form, the EVM snapshots, the EVM permission journal and the EVM part of `get_policy`, with a stub engine and a fake vault. |
 | `tests/policy-evm-binary.test.mjs` | The real `policygate`, server and vault against a fake lnurl2evm: refusal before the backend, a held transfer, a policy tightened after `prepare_batch`, two commits against one daily budget, a batch above `ask_above`, `replay`. |
+| `tests/vault-balance.test.mjs`, `tests/policy-balance.test.mjs` | The balances read through Helios (one block, failures, hangs) and when the guard reads them. |
 | `tests/policy-config.test.mjs` | Both policy files name every registered tool. |
 | `tests/policy-binary.test.mjs` | The real `policygate` behind the real server. |
 
