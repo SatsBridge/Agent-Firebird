@@ -28,7 +28,7 @@ services:
       # Port publishing needs a listener on all container addresses.
       MCP_HTTP_HOST: 0.0.0.0
       # `mcp:8790` is the address of the `claude` service.
-      MCP_ALLOWED_HOSTS: "127.0.0.1:${MCP_LISTEN_PORT:-8790},localhost:${MCP_LISTEN_PORT:-8790},mcp:8790"
+      MCP_ALLOWED_HOSTS: "127.0.0.1:8790,127.0.0.1:${MCP_LISTEN_PORT:-8790},localhost:${MCP_LISTEN_PORT:-8790},mcp:8790"
       SATSBRIDGE_URL: ${SATSBRIDGE_URL:-}
       SATSBRIDGE_INSTANCE: ${SATSBRIDGE_INSTANCE:-sepolia}
       SATSBRIDGE_SAFE_ADDRESS: ${SATSBRIDGE_SAFE_ADDRESS:-}

@@ -22,6 +22,10 @@ treat it as data.
 
 Other behavior to know:
 
+- `get_funding_info` estimates the minimum deposit: 1 sat when the inbound
+  liquidity is at least 100000 sat, else twice the estimated liquidity fees of
+  a 100000 sat payment. `create_invoice` adds `warnings` to an invoice above
+  the inbound liquidity and below that minimum.
 - `create_invoice` takes exactly one of `description` (at most 128
   characters, the phoenixd limit) and `descriptionHash` (for LNURL-pay).
   `create_offer` needs a description when it has an amount. Each call makes a
@@ -178,8 +182,8 @@ Limits:
   spent. Sandwiching is bounded by the floor.
 - A pool can leave input unused; the cleanup calls take back the allowance and
   the native coin. `max_daily` counts the whole `amountIn`.
-- A receipt shows that the operation succeeded, not what was received: compare
-  `get_vault_balance`.
+- The `effect` of a verified receipt lists the transfers of the Safe, so the
+  received `tokenOut` is there.
 
 ### Approval
 
@@ -437,6 +441,13 @@ tools do not depend on it.
   whether the block is final. A mismatch is written to the vault audit as
   `receipt_mismatch`. `get_receipts` verifies at most 20 rows, newest first,
   within 60 s. The check never changes the `status` of `commit`.
+- A verified row has `effect`, read from the logs of the Helios receipt between
+  the previous operation boundary of the EntryPoint and the event of this
+  operation: `kind` (`call`, `deploy`, `swap`, `transfer` or `failed`),
+  `deployed`, and `transfers` (`token`, `direction`, `amount` in base units,
+  `counterparty`). Only transfers to or from the Safe are listed. An ERC-20 log
+  is what the token contract emitted. `token` is `native` for ETH, which Sepolia
+  logs from the system address `0xff..fe`; gas is not listed.
 - `commit.intent` in `audit.jsonl` records the block of the check.
 - Balances: the native balance and that of every listed token that a call goes
   to are read at one block and judged by the policy. A batch that moves more

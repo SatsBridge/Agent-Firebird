@@ -1,6 +1,6 @@
 // A fake Helios: JSON-RPC answers for the Safe and receipt checks.
 import { readFile } from "node:fs/promises";
-import { decodeAbiParameters, encodeAbiParameters, encodeFunctionResult, pad, parseAbi, toFunctionSelector, zeroAddress, zeroHash } from "viem";
+import { decodeAbiParameters, encodeAbiParameters, encodeFunctionResult, pad, parseAbi, toEventSelector, toFunctionSelector, zeroAddress, zeroHash } from "viem";
 import { PROXY_CODE } from "../../dist/vault/constants.js";
 import { PINNED } from "../../dist/vault/security.js";
 
@@ -32,6 +32,12 @@ export function eventLog({ userOpHash, sender, success = true, cost = 443475000n
   return { block, logs: [{ address, topics: [EVENT_TOPIC, userOpHash, pad(sender), pad(zeroAddress)],
     data: encodeAbiParameters([{ type: "uint256" }, { type: "bool" }, { type: "uint256" }, { type: "uint256" }], [1n, success, cost, used]) }] };
 }
+export const transferLog = (token, from, to, value) => ({ address: token,
+  topics: [toEventSelector("Transfer(address,address,uint256)"), pad(from), pad(to)], data: encodeAbiParameters([{ type: "uint256" }], [value]) });
+export const deployedLog = (userOpHash, sender) => ({ address: PINNED.entryPoint,
+  topics: [toEventSelector("AccountDeployed(bytes32,address,address,address)"), userOpHash, pad(sender)],
+  data: encodeAbiParameters([{ type: "address" }, { type: "address" }], [zeroAddress, zeroAddress]) });
+export const beforeExecutionLog = () => ({ address: PINNED.entryPoint, topics: [toEventSelector("BeforeExecution()")], data: "0x" });
 function block(number, age) {
   return { number: quantity(number), hash: blockHash, parentHash: blockHash, timestamp: quantity(Math.floor(Date.now() / 1000) - age),
     baseFeePerGas: "0x1", gasLimit: "0x1c9c380", gasUsed: "0x0", transactions: [], nonce: "0x0000000000000000", miner: zeroAddress,

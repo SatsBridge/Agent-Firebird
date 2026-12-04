@@ -131,7 +131,7 @@ test("two sessions share the vault, and closing one keeps it open", async t => {
   const [first, second] = [await open(), await open()];
   assert.notEqual(first, second);
   for (const session of [first, second]) {
-    assert.equal((await rpc(session, "tools/list")).result.tools.length, 24);
+    assert.equal((await rpc(session, "tools/list")).result.tools.length, 25);
     assert.match((await call(session, "get_balance")).result.content[0].text, /"balanceSat":7/);
   }
   const stream = await send(undefined, { session: first, method: "GET" });
@@ -179,7 +179,7 @@ test("requests of the 2026-07-28 revision are served without a session", async t
     "io.modelcontextprotocol/clientCapabilities": {},
   } } }, { headers: { "mcp-protocol-version": "2026-07-28", "mcp-method": "tools/list" } });
   assert.equal(response.status, 200);
-  assert.equal(message(await response.text()).result.tools.length, 24);
+  assert.equal(message(await response.text()).result.tools.length, 25);
 });
 
 test("shutdown waits for a payment in progress and delivers its result", async t => {

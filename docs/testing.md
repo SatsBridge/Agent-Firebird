@@ -37,6 +37,9 @@ Use Node 24. The test command compiles TypeScript, then runs
 | `tests/policy-evm-binary.test.mjs` | The real `policygate`, server and vault against a fake lnurl2evm: refusal before the backend, a held transfer, a policy tightened after `prepare_batch`, two commits against one daily budget, a batch above `ask_above`, `replay`. |
 | `tests/swap.test.mjs`, `tests/swap-binary.test.mjs` | Swap calldata against the vectors shared with the policy engine, quotes against a fake Helios, and swaps through the real `policygate`: refusals, quotes again at `commit`, holds, `replay`. |
 | `tests/vault-balance.test.mjs`, `tests/policy-balance.test.mjs` | The balances read through Helios (one block, failures, hangs) and when the guard reads them. |
+| `tests/bridge.test.mjs`, `tests/mcpb.test.mjs` | The stdio bridge against a real HTTP server and a raw one (sessions, lost and refused answers, `--check`), and the desktop bundle with a fake `docker`. |
+| `tests/client-config.test.mjs`, `tests/connect-stdio.test.mjs` | The verdict on a client's `firebird` entry without its secrets, and `scripts/connect-stdio.sh` with fake `docker` and clients. The script tests need bash and are skipped in the Docker test stage. |
+| `tests/funding.test.mjs` | The minimum deposit and the warnings of a receiving invoice, with a fake Phoenixd. |
 | `tests/tokens.test.mjs`, `tests/vault-holdings.test.mjs` | The token registry and `get_vault_balance`: one block, the set of tokens, error rows, a hanging token, a broken registry and no read of `symbol`. |
 | `tests/policy-config.test.mjs` | Both policy files name every registered tool. |
 | `tests/policy-binary.test.mjs` | The real `policygate` behind the real server. |
@@ -132,7 +135,7 @@ Pass criteria:
   or with a wrong one, the answer is 401.
 - `ss -ltn` shows the published ports on `127.0.0.1` only.
 - `docker compose exec -T mcp node dist/index.js` still answers over stdio.
-- `tools/list` returns 24 tools. Without `SATSBRIDGE_URL`, `vault_status`
+- `tools/list` returns 25 tools. Without `SATSBRIDGE_URL`, `vault_status`
   and `deploy_vault` answer that the vault is not configured.
 - Read tools work on the new wallet: `get_info` (chain `testnet3`),
   `get_balance`, `get_swap_in_address`, `list_outgoing`, `list_incoming`

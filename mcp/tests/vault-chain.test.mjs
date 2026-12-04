@@ -8,7 +8,7 @@ import { PROXY_RUNTIME_HASH } from "../dist/vault/constants.js";
 import { PINNED, validateSafe } from "../dist/vault/security.js";
 import { PaymentFailedError } from "../dist/phoenixd/client.js";
 import { backend, calls, factory, ownerAddress, ownerKey, paymentHash, rawSafe, receipt, safeAddress } from "./fixtures/vault.mjs";
-import { eventLog, RUNTIME, SENTINEL } from "./fixtures/chain.mjs";
+import { eventLog, RUNTIME, SENTINEL, transferLog, deployedLog, beforeExecutionLog } from "./fixtures/chain.mjs";
 
 const OTHER = "0x1111111111111111111111111111111111111111";
 const safe = validateSafe(rawSafe, ownerKey, ownerAddress, safeAddress);
@@ -264,3 +264,66 @@ for (const [name, success, verified] of [["agrees", true, true], ["disagrees", f
     assert.equal((await audit("commit.receipt"))[0].receipt.verified, verified);
   });
 }
+
+const TOKEN = "0x2222222222222222222222222222222222222222";
+const TOKEN_B = "0x3333333333333333333333333333333333333333";
+
+function operation(logs, { before = [], success = true } = {}) {
+  const found = eventLog({ userOpHash: HASH, sender: safeAddress, success });
+  return { block: found.block, logs: [...before, beforeExecutionLog(), ...logs, ...found.logs] };
+}
+async function effect(t, found, success = true) {
+  const context = await reported(t, found);
+  context.state.receiptRows = [receipt(HASH, success)];
+  return (await context.client.receipts())[0].effect;
+}
+
+test("a verified receipt says which tokens left and reached the Safe", async t => {
+  assert.deepEqual(await effect(t, operation([
+    transferLog(TOKEN, safeAddress, OTHER, 5n),
+    transferLog(TOKEN, OTHER, TOKEN_B, 4n),
+    transferLog(TOKEN, safeAddress, OTHER, 0n),
+  ])), { kind: "transfer", deployed: false,
+    transfers: [{ token: TOKEN, direction: "out", amount: "5", counterparty: OTHER }] });
+});
+
+test("one token out and another in is a swap", async t => {
+  const found = await effect(t, operation([transferLog(TOKEN, safeAddress, OTHER, 5n), transferLog(TOKEN_B, OTHER, safeAddress, 9n)]));
+  assert.equal(found.kind, "swap");
+  assert.deepEqual(found.transfers.map(leg => [leg.direction, leg.amount]), [["out", "5"], ["in", "9"]]);
+});
+
+test("the same token out and back is not a swap", async t => {
+  assert.equal((await effect(t, operation([transferLog(TOKEN, safeAddress, OTHER, 5n), transferLog(TOKEN, OTHER, safeAddress, 1n)]))).kind, "transfer");
+});
+
+test("transfers of another operation in the same transaction are not ours", async t => {
+  const other = eventLog({ userOpHash: `0x${"bb".repeat(32)}`, sender: OTHER });
+  const found = operation([], { before: [] });
+  found.logs.splice(1, 0, transferLog(TOKEN, safeAddress, OTHER, 7n), ...other.logs);
+  found.logs.push(transferLog(TOKEN, OTHER, safeAddress, 8n));
+  assert.deepEqual(await effect(t, found), { kind: "call", deployed: false, transfers: [] });
+});
+
+test("a deployment is read from the validation phase; a token with an indexed id is not an amount", async t => {
+  const nft = transferLog(TOKEN, safeAddress, OTHER, 1n);
+  nft.topics.push(pad("0x01"));
+  nft.data = "0x";
+  assert.deepEqual(await effect(t, operation([nft], { before: [deployedLog(HASH, safeAddress)] })), { kind: "deploy", deployed: true, transfers: [] });
+});
+
+test("a failed operation moved nothing", async t => {
+  assert.deepEqual(await effect(t, operation([transferLog(TOKEN, safeAddress, OTHER, 5n)], { success: false }), false),
+    { kind: "failed", deployed: false, transfers: [] });
+});
+
+test("an unverified receipt has no effect", async t => {
+  assert.equal(await effect(t, logged({ cost: 1n })), undefined);
+});
+
+test("a transfer logged by the system address is native ETH", async t => {
+  const system = "0xfffffffffffffffffffffffffffffffffffffffe";
+  const found = await effect(t, operation([transferLog(system, safeAddress, OTHER, 5n), transferLog(TOKEN, OTHER, safeAddress, 9n)]));
+  assert.equal(found.kind, "swap");
+  assert.deepEqual(found.transfers.map(leg => leg.token), ["native", TOKEN]);
+});

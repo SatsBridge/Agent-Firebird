@@ -1,0 +1,21 @@
+{
+  "manifest_version": "0.3",
+  "name": "firebird",
+  "display_name": "Firebird",
+  "version": "0.1.0",
+  "description": "Connects to an already running local Firebird stack. It installs nothing: run scripts/setup-mcp.sh from the repository first.",
+  "author": {
+    "name": "SatsBridge"
+  },
+  "server": {
+    "type": "node",
+    "entry_point": "server/launcher.cjs",
+    "mcp_config": {
+      "command": "node",
+      "args": ["${__dirname}/server/launcher.cjs"]
+    }
+  },
+  "compatibility": {
+    "platforms": ["darwin", "win32"]
+  }
+}

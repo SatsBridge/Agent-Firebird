@@ -65,6 +65,7 @@ mcp:
     get_offer: {kind: read}
     get_ln_address: {kind: read}
     get_swap_in_address: {kind: read}
+    get_funding_info: {kind: read}
     estimate_liquidity_fees: {kind: read}
     decode_invoice: {kind: read}
     decode_offer: {kind: read}

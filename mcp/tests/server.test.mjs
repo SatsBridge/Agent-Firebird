@@ -32,7 +32,8 @@ before(async () => {
     for await (const chunk of req) body += chunk;
     calls.push({ path: req.url, method: req.method, body, authorization: req.headers.authorization });
     res.writeHead(status, { "content-type": "application/json" });
-    res.end(typeof response === "string" ? response : JSON.stringify(response));
+    const answer = typeof response === "function" ? response(req.url) : response;
+    res.end(typeof answer === "string" ? answer : JSON.stringify(answer));
   });
   await new Promise((resolve, reject) => {
     backend.once("error", reject);
@@ -90,9 +91,9 @@ const cases = [
 
 const vaultTools = ["vault_status", "get_vault_balance", "prepare_batch", "prepare_swap", "commit", "deploy_vault", "get_receipts"];
 
-test("tools/list exposes all 24 tools with hints that match their effect", async () => {
+test("tools/list exposes all 25 tools with hints that match their effect", async () => {
   const { result } = await rpc("tools/list");
-  assert.deepEqual(result.tools.map(t => t.name).sort(), [...cases.map(c => c[0]), ...vaultTools, "get_policy"].sort());
+  assert.deepEqual(result.tools.map(t => t.name).sort(), [...cases.map(c => c[0]), ...vaultTools, "get_policy", "get_funding_info"].sort());
   const kinds = Object.fromEntries([
     ...["pay_invoice", "commit", "deploy_vault"].map(name => [name, "spend"]),
     ...["create_invoice", "create_offer", ...vaultTools.filter(name => !["commit", "deploy_vault"].includes(name))].map(name => [name, "write"]),
@@ -103,6 +104,21 @@ test("tools/list exposes all 24 tools with hints that match their effect", async
     assert.equal(annotations.destructiveHint, kind === "spend", name);
     assert.equal(annotations.openWorldHint, true, name);
   }
+});
+const wallet = url => ({
+  "/getinfo": { nodeId: "node", channels: [], chain: "testnet3", blockHeight: null, version: "0.9.3" },
+  "/getbalance": { balanceSat: 0, feeCreditSat: 0 }, "/getoffer": "lno1offer", "/getlnaddress": "must have one channel",
+  "/getswapinaddress": { address: "tb1address", index: 0 }, "/estimateliquidityfees?amountSat=100000": { miningFeeSat: 406, serviceFeeSat: 1000 },
+  "/createinvoice": { serialized: "lntb1", paymentHash: hash },
+})[url];
+test("get_funding_info reports the minimum deposit and create_invoice warns below it", async () => {
+  status = 200;
+  response = wallet;
+  const info = JSON.parse((await call("get_funding_info")).result.content[0].text);
+  assert.deepEqual([info.minimumDepositSat, info.hasChannel, info.swapInAddress, info.lightningAddress], [2812, false, "tb1address", undefined]);
+  const created = JSON.parse((await call("create_invoice", { description: "d", amountSat: 100 })).result.content[0].text);
+  assert.equal(created.serialized, "lntb1");
+  assert.match(created.warnings[0], /2812 sat/);
 });
 test("vault tools refuse to run without a configured vault and reach no backend", async () => {
   calls = [];

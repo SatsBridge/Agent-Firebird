@@ -42,11 +42,11 @@ HELIOS_EXECUTION_RPC=https://your-provider/key scripts/init-secrets.sh
 
 ## Phoenixd MCP
 
-The MCP service has 24 tools: 16 wallet tools, seven vault tools and `get_policy`.
+The MCP service has 25 tools: 17 wallet tools, seven vault tools and `get_policy`.
 
 | Group | Tools |
 |---|---|
-| Node | `get_info`, `get_balance`, `estimate_liquidity_fees` |
+| Node | `get_info`, `get_balance`, `get_funding_info`, `estimate_liquidity_fees` |
 | Policy | `get_policy` |
 | Receive | `create_invoice` (description or `descriptionHash`), `create_offer`, `get_offer`, `get_ln_address`, `get_swap_in_address` |
 | Inspect | `decode_invoice`, `decode_offer` |
@@ -203,6 +203,40 @@ Add the servers to `claude/managed-mcp.local.json`, next to `firebird`:
 Start a new session to apply the list: `docker compose run --rm claude mcp list`.
 
 ### Connect over stdio
+
+For a client that starts a command, the stdio bridge passes its messages to the
+running HTTP endpoint, so it shares the vault and the budgets of that process.
+The token stays in the container:
+
+```json
+{
+  "mcpServers": {
+    "firebird": {
+      "command": "docker",
+      "args": ["exec", "-i", "agent-firebird-mcp-1", "node", "dist/bridge.js"]
+    }
+  }
+}
+```
+
+`scripts/connect-stdio.sh claude|codex|qwen` registers this entry as `firebird`
+in the user scope of that client, with a tool timeout of 600 s, and checks the
+exchange. It asks before it replaces another `firebird` entry, such as the HTTP
+one of `connect-mcp.sh`. `desktop` prints the fragment for a desktop client and
+`doctor` reports docker, the container and each client. `FIREBIRD_CONTAINER`
+names another container.
+
+`docker exec agent-firebird-mcp-1 node dist/bridge.js --check` answers with the
+number of tools. The bridge repeats a request only when the server refused it
+unrun because the session was gone. An answer that never arrived is reported as
+an unknown outcome.
+
+`scripts/build-mcpb.sh` (needs `zip`) builds `dist/firebird.mcpb`, a bundle for
+desktop clients on macOS and Windows that runs the same command. It installs
+nothing: start the stack with `scripts/setup-mcp.sh` first. The container name
+is that of the default Compose project `agent-firebird`.
+
+#### Separate process
 
 A client can still start a separate stdio process inside the running container.
 This needs access to Docker, which is root access to the host. Use the absolute

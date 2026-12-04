@@ -1,6 +1,6 @@
 import {
-  createPublicClient, decodeAbiParameters, erc20Abi, http, keccak256, pad, parseAbi, TransactionReceiptNotFoundError, zeroHash,
-  type Address, type Hex,
+  createPublicClient, decodeAbiParameters, erc20Abi, getAddress, http, keccak256, pad, parseAbi, toEventSelector, TransactionReceiptNotFoundError, zeroHash,
+  type Address, type Hex, type Log,
 } from "viem";
 import { sepolia } from "viem/chains";
 import { FALLBACK_HANDLER_SLOT, GUARD_SLOT, MODULE_SENTINEL, PROXY_RUNTIME_HASH, USER_OPERATION_EVENT } from "./constants.js";
@@ -12,6 +12,11 @@ const abi = parseAbi([
   "function getThreshold() view returns (uint256)",
   "function getModulesPaginated(address start, uint256 pageSize) view returns (address[], address)",
 ]);
+const TRANSFER = toEventSelector("Transfer(address,address,uint256)");
+const ACCOUNT_DEPLOYED = toEventSelector("AccountDeployed(bytes32,address,address,address)");
+const BEFORE_EXECUTION = toEventSelector("BeforeExecution()");
+// Sepolia logs a native transfer as one of this address, which holds no contract.
+const SYSTEM_ADDRESS = "0xfffffffffffffffffffffffffffffffffffffffe";
 const MAX_HEAD_AGE_S = 300;
 // Helios serves receipts only for this many blocks.
 const RECEIPT_WINDOW = 8191n;
@@ -24,7 +29,9 @@ export type Holdings = { block: string; time: number; native: bigint; tokens: Ho
 export type ReportedReceipt = {
   userOpHash: string; success: boolean; actualGasUsed: string; actualGasCostWei: string; transactionHash: string; blockNumber: string;
 };
-export type Verification = { verified: boolean | "pending" | "out_of_window"; finalized?: boolean; mismatch?: string; reason?: string };
+export type Transfer = { token: string; direction: "in" | "out"; amount: string; counterparty: string };
+export type Effect = { kind: "call" | "deploy" | "failed" | "swap" | "transfer"; deployed: boolean; transfers: Transfer[] };
+export type Verification = { verified: boolean | "pending" | "out_of_window"; finalized?: boolean; mismatch?: string; reason?: string; effect?: Effect };
 
 const unavailable = () => new VaultError("The chain could not be read through Helios (evm_state_unavailable).");
 const reasonOf = (error: unknown) => (error instanceof VaultError ? error : unavailable()).message;
@@ -35,6 +42,27 @@ async function within<T>(ms: number, work: Promise<T>): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const limit = new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new TimedOut()), Math.max(ms, 0)); });
   try { return await Promise.race([work, limit]); } finally { clearTimeout(timer); }
+}
+
+/** What one operation moved, from the Safe's side, as far as the chain logged it. */
+function effectOf(logs: readonly Log[], own: Log, safe: string, userOpHash: string, success: boolean): Effect {
+  const entry = (log: Log) => same(log.address, PINNED.entryPoint);
+  const deployed = logs.some(log => entry(log) && log.topics[0] === ACCOUNT_DEPLOYED && same(log.topics[1] ?? "", userOpHash));
+  if (!success) return { kind: "failed", deployed, transfers: [] };
+  // A bundle holds many operations: ours ran after the previous boundary of the EntryPoint.
+  const end = logs.indexOf(own);
+  const start = logs.slice(0, end).findLastIndex(log => entry(log) && (log.topics[0] === USER_OPERATION_EVENT || log.topics[0] === BEFORE_EXECUTION));
+  const transfers = logs.slice(start + 1, end).flatMap(({ address, topics, data }): Transfer[] => {
+    // Three topics and one word is ERC-20; an indexed id is something else.
+    if (topics[0] !== TRANSFER || topics.length !== 3 || data.length !== 66 || BigInt(data) === 0n) return [];
+    const [from, to] = [topics[1]!, topics[2]!].map(topic => getAddress(`0x${topic.slice(26)}`)) as [Address, Address];
+    const out = same(from, safe);
+    if (!out && !same(to, safe)) return [];
+    return [{ token: same(address, SYSTEM_ADDRESS) ? "native" : address, direction: out ? "out" : "in", amount: String(BigInt(data)), counterparty: out ? to : from }];
+  });
+  const [first, second] = transfers;
+  const swap = transfers.length === 2 && first!.direction !== second!.direction && !same(first!.token, second!.token);
+  return { kind: swap ? "swap" : transfers.length ? "transfer" : deployed ? "deploy" : "call", deployed, transfers };
 }
 
 /** Reads the vault facts from Helios. Nothing here comes from the vault backend. */
@@ -178,6 +206,6 @@ export class ChainVerifier {
     if (success !== report.success) return differs("success");
     if (cost !== BigInt(report.actualGasCostWei)) return differs("actualGasCost");
     if (used !== BigInt(report.actualGasUsed)) return differs("actualGasUsed");
-    return { verified: true, finalized };
+    return { verified: true, finalized, effect: effectOf(receipt.logs, log, safe, report.userOpHash, success) };
   }
 }
