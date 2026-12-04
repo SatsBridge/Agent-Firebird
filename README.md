@@ -42,7 +42,7 @@ HELIOS_EXECUTION_RPC=https://your-provider/key scripts/init-secrets.sh
 
 ## Phoenixd MCP
 
-The MCP service has 16 wallet tools:
+The MCP service has 21 tools: 16 wallet tools and five vault tools.
 
 | Group | Tools |
 |---|---|
@@ -51,6 +51,7 @@ The MCP service has 16 wallet tools:
 | Inspect | `decode_invoice`, `decode_offer` |
 | Pay | `pay_invoice` |
 | Status and history | `get_incoming_by_hash`, `get_outgoing_by_hash`, `get_outgoing_by_id`, `list_incoming`, `list_outgoing` |
+| Vault | `vault_status`, `get_vault_balance`, `prepare_batch`, `commit`, `get_receipts` |
 
 Payments execute directly. Anyone who has the MCP token, or can start a
 process in the container, has authority to spend the wallet balance. No tool
@@ -126,9 +127,9 @@ service reads the Phoenixd password from a mounted secret and connects to
 default of the program, and the Compose command sets `http`.
 
 Set `SATSBRIDGE_URL` (and `SATSBRIDGE_INSTANCE`, default `sepolia`) in `.env`
-and recreate `mcp` to enable `vault_status`,
-`get_vault_balance`, `prepare_batch`, `commit` and `get_receipts` for an external
-lnurl2evm testnet deployment. Vault balances use Helios on Sepolia. See the
+and recreate `mcp` to enable the vault tools for an external lnurl2evm testnet
+deployment. Without it they are listed and answer that the vault is not
+configured. Vault balances use Helios on Sepolia. See the
 [LNURL vault guide](mcp/README.md#lnurl-vault-tools) for validation, account
 pinning, fee limits and recovery after an unknown result. The
 [audit and coverage report](docs/lnurl-audit.md) compares the reference implementation. See

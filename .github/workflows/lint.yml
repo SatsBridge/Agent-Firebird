@@ -94,4 +94,6 @@ jobs:
           docker run --rm --network none \
             -v "${{ github.workspace }}/mcp/tests:/app/tests:ro" \
             -v "${{ github.workspace }}/mcp/e2e:/app/e2e:ro" \
+            -v "${{ github.workspace }}/mcp/policygate.yaml:/app/policygate.yaml:ro" \
+            -v "${{ github.workspace }}/mcp/policygate.e2e.yaml:/app/policygate.e2e.yaml:ro" \
             firebird-mcp-test npm test

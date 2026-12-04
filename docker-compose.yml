@@ -35,6 +35,7 @@ services:
       - "127.0.0.1:${MCP_LISTEN_PORT:-8790}:8790"
     volumes:
       - vault_data:/data
+      - ./mcp/policygate.yaml:/etc/firebird/policygate.yaml:ro
     healthcheck:
       test:
         - CMD
@@ -261,6 +262,10 @@ services:
       - e2e
     volumes:
       - ./mcp/e2e:/app/e2e:ro
+      - ./mcp/policygate.e2e.yaml:/etc/firebird/policygate.yaml:ro
+    # No data volume: the live tests keep their policy audit in memory.
+    tmpfs:
+      - /data/policy:uid=1000,gid=1000,mode=0700
 
 volumes:
   vault_data:

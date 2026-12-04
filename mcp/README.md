@@ -1,7 +1,7 @@
 # Phoenixd MCP
 
-This service exposes 16 Phoenixd tools over MCP, plus five optional LNURL
-vault tools. In Compose it serves Streamable HTTP with a bearer token; the
+This service exposes 16 Phoenixd tools over MCP, plus five LNURL vault tools
+that work when a vault is configured. In Compose it serves Streamable HTTP with a bearer token; the
 program uses stdio unless `MCP_TRANSPORT=http`. It uses the wallet already
 defined in the root Compose file. The intended deployment is one trusted local
 operator on the existing Bitcoin testnet3 stack.
@@ -52,7 +52,7 @@ npm ci --ignore-scripts
 npm test
 ```
 
-Tests cover MCP initialization, discovery and all 20 wallet tools and all five optional vault tools against a local
+Tests cover MCP initialization, discovery and all 16 wallet tools and all five vault tools against a local
 Phoenixd HTTP test double, including input validation, payment outcomes,
 authentication, redirect rejection and sensitive output removal. The root CI
 job runs the same build and tests inside the pinned Node image.

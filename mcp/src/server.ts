@@ -129,16 +129,19 @@ export function createServer(client: PhoenixdClient, vault?: VaultClient, activi
   }, "read", async (args) => (await client.listIncoming(args)).map(row => ({
     ...row, description: plainText(row.description), payerNote: plainText(row.payerNote),
   })));
-  if (vault) {
-    tool("vault_status", "Log in through LNURL-auth and return the validated Sepolia Safe address. May request a login signature.", {}, "write", () => vault.status());
-    tool("get_vault_balance", "Read the vault's native ETH balance at the finalized block. May log in first.", {}, "write", () => vault.balance());
-    tool("prepare_batch", "Prepare 1–20 EVM CALLs from the vault. A call to the Safe itself is refused. Verify calldata, Safe and EntryPoint hashes, deployment and fee invoice. Signs only login; does not pay or sign the operation. Values are decimal wei strings.", {
-      calls: z.array(wireCall).min(1).max(20),
-    }, "write", ({ calls }) => vault.prepare(calls));
-    tool("commit", "Sign and pay a previously verified batch. Spends Lightning funds. A signed operation can still execute after payment_failed, payment_unknown, pending or batch expiry (an unpaid one until the backend drops it, about 31 minutes after prepare); preparing the same transfer again risks executing it twice. An unknown payment or EVM result must be reconciled before preparing a replacement. Concurrent calls for one operation share one run. After the final receipt is returned, commit and prepare of that operation are refused in this MCP process; check get_receipts and audit.jsonl.", {
-      accAbstOpK1: challenge, waitMs: z.number().int().min(0).max(60_000).default(30_000),
-    }, "spend", ({ accAbstOpK1, waitMs }) => vault.commit(accAbstOpK1, waitMs));
-    tool("get_receipts", "Read cached vault UserOperation receipts without a chain rescan. May log in first. Receipts are backend reports, not independently verified chain proofs.", {}, "write", () => vault.receipts());
-  }
+  // The tool list does not depend on the configuration: the operator policy names every tool.
+  const requireVault = (): VaultClient => {
+    if (!vault) throw new VaultError("The vault is not configured. Set SATSBRIDGE_URL and recreate the mcp service.");
+    return vault;
+  };
+  tool("vault_status", "Log in through LNURL-auth and return the validated Sepolia Safe address. May request a login signature.", {}, "write", async () => requireVault().status());
+  tool("get_vault_balance", "Read the vault's native ETH balance at the finalized block. May log in first.", {}, "write", async () => requireVault().balance());
+  tool("prepare_batch", "Prepare 1–20 EVM CALLs from the vault. A call to the Safe itself is refused. Verify calldata, Safe and EntryPoint hashes, deployment and fee invoice. Signs only login; does not pay or sign the operation. Values are decimal wei strings.", {
+    calls: z.array(wireCall).min(1).max(20),
+  }, "write", async ({ calls }) => requireVault().prepare(calls));
+  tool("commit", "Sign and pay a previously verified batch. Spends Lightning funds. A signed operation can still execute after payment_failed, payment_unknown, pending or batch expiry (an unpaid one until the backend drops it, about 31 minutes after prepare); preparing the same transfer again risks executing it twice. An unknown payment or EVM result must be reconciled before preparing a replacement. Concurrent calls for one operation share one run. After the final receipt is returned, commit and prepare of that operation are refused in this MCP process; check get_receipts and audit.jsonl.", {
+    accAbstOpK1: challenge, waitMs: z.number().int().min(0).max(60_000).default(30_000),
+  }, "spend", async ({ accAbstOpK1, waitMs }) => requireVault().commit(accAbstOpK1, waitMs));
+  tool("get_receipts", "Read cached vault UserOperation receipts without a chain rescan. May log in first. Receipts are backend reports, not independently verified chain proofs.", {}, "write", async () => requireVault().receipts());
   return server;
 }

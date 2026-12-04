@@ -1,0 +1,68 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { InMemoryTransport } from "@modelcontextprotocol/server";
+import { serveStdio } from "@modelcontextprotocol/server/stdio";
+import { createServer } from "../dist/server.js";
+
+const FILES = ["policygate.yaml", "policygate.e2e.yaml"];
+
+async function serverTools(t, vault) {
+  const [client, transport] = InMemoryTransport.createLinkedPair();
+  const pending = new Map();
+  let id = 0;
+  client.onmessage = message => pending.get(message.id)?.(message);
+  await client.start();
+  const handle = serveStdio(() => createServer({}, vault), { transport });
+  t.after(() => handle.close());
+  const rpc = (method, params) => new Promise((resolve, reject) => {
+    const requestId = ++id;
+    pending.set(requestId, resolve);
+    client.send({ jsonrpc: "2.0", id: requestId, method, params }).catch(reject);
+  });
+  await rpc("initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test", version: "1" } });
+  await client.send({ jsonrpc: "2.0", method: "notifications/initialized" });
+  return (await rpc("tools/list", {})).result.tools;
+}
+
+const read = name => readFile(new URL(`../${name}`, import.meta.url), "utf8");
+
+/** The tool table as written: one `name: {kind: ...}` line per tool. */
+function toolTable(yaml) {
+  const section = yaml.split(/^ {2}tools:\n/m)[1];
+  assert.ok(section, "no mcp.tools section");
+  const table = new Map();
+  for (const line of section.split("\n")) {
+    if (!line.trim() || line.trim().startsWith("#")) continue;
+    const entry = /^ {4}([a-z_]+): \{kind: (read|write|spend)\b[^}]*\}$/.exec(line);
+    assert.ok(entry, `unexpected line in mcp.tools: ${line}`);
+    assert.ok(!table.has(entry[1]), `duplicate tool ${entry[1]}`);
+    table.set(entry[1], entry[2]);
+  }
+  return table;
+}
+
+for (const file of FILES) {
+  test(`${file} lists exactly the server tools, with matching kinds`, async t => {
+    const table = toolTable(await read(file));
+    const tools = await serverTools(t, {});
+    assert.deepEqual([...table.keys()].sort(), tools.map(tool => tool.name).sort());
+    for (const { name, annotations } of tools) {
+      assert.equal(table.get(name) === "read", annotations.readOnlyHint, name);
+      assert.equal(table.get(name) === "spend", annotations.destructiveHint, name);
+    }
+  });
+}
+
+test("the server registers the same tools without a vault", async t => {
+  const names = async vault => (await serverTools(t, vault)).map(tool => tool.name).sort();
+  assert.deepEqual(await names(), await names({}));
+});
+
+test("the live test policy differs from the default only in its budgets", async () => {
+  const [base, e2e] = await Promise.all(FILES.map(read));
+  const body = yaml => yaml.replace(/^#.*\n/gm, "");
+  assert.equal(body(e2e), body(base)
+    .replace("session_budget_sat: 300", "session_budget_sat: 600")
+    .replace("daily_budget_sat: 1000", "daily_budget_sat: 2000"));
+});

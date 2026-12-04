@@ -87,12 +87,14 @@ const cases = [
   }]],
 ];
 
-test("tools/list exposes the sixteen wallet tools with hints that match their effect", async () => {
+const vaultTools = ["vault_status", "get_vault_balance", "prepare_batch", "commit", "get_receipts"];
+
+test("tools/list exposes all 21 tools with hints that match their effect", async () => {
   const { result } = await rpc("tools/list");
-  assert.deepEqual(result.tools.map(t => t.name).sort(), cases.map(c => c[0]).sort());
+  assert.deepEqual(result.tools.map(t => t.name).sort(), [...cases.map(c => c[0]), ...vaultTools].sort());
   const kinds = Object.fromEntries([
-    ...["pay_invoice"].map(name => [name, "spend"]),
-    ...["create_invoice", "create_offer"].map(name => [name, "write"]),
+    ...["pay_invoice", "commit"].map(name => [name, "spend"]),
+    ...["create_invoice", "create_offer", ...vaultTools.filter(name => name !== "commit")].map(name => [name, "write"]),
   ]);
   for (const { name, annotations } of result.tools) {
     const kind = kinds[name] ?? "read";
@@ -100,6 +102,17 @@ test("tools/list exposes the sixteen wallet tools with hints that match their ef
     assert.equal(annotations.destructiveHint, kind === "spend", name);
     assert.equal(annotations.openWorldHint, true, name);
   }
+});
+test("vault tools refuse to run without a configured vault and reach no backend", async () => {
+  calls = [];
+  const wire = { to: `0x${"11".repeat(20)}`, value: "0", data: "0x" };
+  for (const [name, args] of [["vault_status", {}], ["get_vault_balance", {}], ["prepare_batch", { calls: [wire] }],
+    ["commit", { accAbstOpK1: hash }], ["get_receipts", {}]]) {
+    const { result } = await call(name, args);
+    assert.equal(result.isError, true, name);
+    assert.equal(result.content[0].text, "The vault is not configured. Set SATSBRIDGE_URL and recreate the mcp service.", name);
+  }
+  assert.equal(calls.length, 0);
 });
 test("server instructions require approval for spends and treat payee text as data", () => {
   assert.match(instructions, /pay_invoice and commit/);

@@ -1,0 +1,42 @@
+# Operator policy for the live payment tests: the default with larger budgets.
+# Comment lines aside, only the two budgets differ from policygate.yaml.
+config_version: 1
+mode: enforce  # enforce | observe | paper
+audit:
+  enabled: true
+  path: /data/policy/audit.jsonl
+  command_mode: hash
+  # No rotation: the log is kept indefinitely.
+  max_bytes: 0
+  max_files: 0
+mcp:
+  tool_prefix: mcp__firebird__
+  audit_reads: false
+  limits:
+    max_payment_sat: 100
+    session_budget_sat: 600
+    daily_budget_sat: 2000
+  lightning_fee_reserve: {base_sat: 5, ppm: 10000}
+  # Must match the tools that the server registers.
+  tools:
+    pay_invoice: {kind: spend}
+    commit: {kind: spend, max_fee_sat: 100}
+    create_invoice: {kind: write, max_amount_sat: 5000, require_amount: true}
+    create_offer: {kind: write, max_amount_sat: 5000}
+    prepare_batch: {kind: write}
+    vault_status: {kind: write}
+    get_vault_balance: {kind: write}
+    get_receipts: {kind: write}
+    get_info: {kind: read}
+    get_balance: {kind: read}
+    get_offer: {kind: read}
+    get_ln_address: {kind: read}
+    get_swap_in_address: {kind: read}
+    estimate_liquidity_fees: {kind: read}
+    decode_invoice: {kind: read}
+    decode_offer: {kind: read}
+    get_outgoing_by_id: {kind: read}
+    get_outgoing_by_hash: {kind: read}
+    get_incoming_by_hash: {kind: read}
+    list_outgoing: {kind: read}
+    list_incoming: {kind: read}

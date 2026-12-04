@@ -103,7 +103,8 @@ Pass criteria:
   or with a wrong one, the answer is 401.
 - `ss -ltn` shows the published ports on `127.0.0.1` only.
 - `docker compose exec -T mcp node dist/index.js` still answers over stdio.
-- `tools/list` returns 16 tools, or 21 with `SATSBRIDGE_URL` set.
+- `tools/list` returns 21 tools. Without `SATSBRIDGE_URL`, `vault_status`
+  answers that the vault is not configured.
 - Read tools work on the new wallet: `get_info` (chain `testnet3`),
   `get_balance`, `get_swap_in_address`, `list_outgoing`, `list_incoming`
   (empty), `get_incoming_by_hash` (`unknown`), `get_outgoing_by_hash`
