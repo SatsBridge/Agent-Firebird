@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { bech32 } from "bech32";
 import { zeroAddress } from "viem";
 import { prepareSchema, operationHashes, callDataVariants } from "../../dist/vault/security.js";
+import { chainResult, chainState } from "./chain.mjs";
 
 export const rawSafe = JSON.parse(await readFile(new URL("./safe.json", import.meta.url)));
 export const ownerKey = "0258ad0eae4799a59af61fbaa3cb42653607a4606be1e7fcd00a4ea112ed665863"; // gitleaks:allow -- recorded public linking key
@@ -41,7 +42,7 @@ export async function backend() {
   const streams = new Set();
   const state = { requests: [], instances: [], signs: 0, payments: 0, receiptRows: [], paymentStatus: { status: "none" },
     loginPatch: {}, ownerPatch: {}, initPatch: {}, preparePatch: {}, responseStatus: 200, invoicePatch: {},
-    responseBody: undefined, signError: undefined, payError: undefined, payMismatch: false, chainId: "0xaa36a7" };
+    responseBody: undefined, signError: undefined, payError: undefined, payMismatch: false, chainId: "0xaa36a7", chain: chainState() };
   let base;
   const invoices = new Map();
   const send = event => { for (const stream of streams) stream.write(`data: ${JSON.stringify(event)}\r\n\r\n`); };
@@ -70,7 +71,9 @@ export async function backend() {
       else json(res, { receiptsWithEventLog: state.receiptRows, authToken: "refreshed-private-token" });
     } else if (req.url === "/rpc") {
       const rpc = JSON.parse(body);
-      const result = rpc.method === "eth_chainId" ? state.chainId : "0x123";
+      if (state.chain.down || state.chain.fail.has(rpc.method)) return json(res, { error: "private-rpc-data" }, 500);
+      if (state.chain.hang.has(rpc.method)) return;
+      const result = rpc.method === "eth_chainId" ? state.chainId : rpc.method === "eth_getBalance" ? "0x123" : chainResult(state.chain, rpc);
       json(res, { jsonrpc: "2.0", id: rpc.id, result });
     } else json(res, { error: "private-server-data" }, 500);
   });

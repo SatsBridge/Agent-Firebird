@@ -204,6 +204,10 @@ Live (Sepolia through Helios, no funds):
 | 5 | 5.3 receipts in `commit` and `get_receipts` | Unit tests pass. |
 | 6 | `eth-wallet safe-state`, docs, Compose smoke, live reads | Live reads pass. M4 is closed. |
 
+Status 2026-12-04: steps 0, 2, 3, 5 and 6 are done, without
+`VAULT_ALLOW_UNVERIFIED_RPC` and without a comparison with the `deployed` value
+of the backend: the chain alone decides. Step 4 (balance) is open.
+
 ## 10. Out of scope
 
 - ERC-20 allowances and prices (policy stage 2).

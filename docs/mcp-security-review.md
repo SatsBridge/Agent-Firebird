@@ -372,11 +372,42 @@ and `Origin`, two sessions with 16 tools and the read calls, listener on
 loopback only, `docker compose exec` stdio still answers, exit code 0 on stop.
 Not run: live E2E and a live vault flow.
 
+## Chain checks of the vault, 2026-12-04
+
+The vault now reads the Safe state and the deployment through Helios before
+`prepare_batch` and before every signature of an unpaid batch, and compares
+backend receipts with Helios ([chain checks](../mcp/README.md#chain-checks)).
+This closes backlog item M4. The checks have no mode and no setting. The balance
+check of the Helios plan is not done yet.
+
+Spike with Helios 0.12.1 on Sepolia, read only:
+
+| Read | Result |
+|---|---|
+| `web3_clientVersion` | `helios-0.12.1` |
+| Lag | latest 31-33 s, finalized about 15 min |
+| `eth_getCode`, `eth_getStorageAt` by block number | work |
+| `getOwners`, `getThreshold`, `getModulesPaginated`, `balanceOf` | work through `eth_call` |
+| SafeProxy runtime code | 171 bytes, part of `PROXY_CODE` |
+| `eth_getTransactionReceipt` with logs | works, also about 4100 blocks back |
+| Latency | usually up to 1.3 s; the first call up to 8 s |
+| State 500 blocks back | refused (proof window); 100 back works |
+
+Not measured: the exact proof and receipt windows, and a stopped head.
+
+Verified: unit and MCP tests with the real `policygate` (395) and `npm audit`;
+the Compose smoke in a separate project (401 without the token, `vault_status`
+with an unreachable backend fails closed, `safe-state` in the container). Live
+reads through Helios: `safe-state` of a deployed Safe (`ok`) and of an
+undeployed one, and the receipt check on two operations of the deployed Safe,
+with values taken from their own logs (`verified`, `finalized`). Not run: a live
+vault flow with a signature or a payment.
+
 ## Hardening backlog
 
 Opened 2026-12-03. These items are not done. The [policy engine plan](policy-engine-plan.md)
 covers the spending policy (item M3; M1 and M2 are closed). The [Helios verification plan](helios-verification-plan.md)
-covers item M4 and verified EVM state. The other items are Docker, host and
+covers verified EVM state (M4 is closed). The other items are Docker, host and
 general hardening. When you close an item, move it to a dated review section
 with its verification.
 
@@ -407,7 +438,6 @@ than it should be. **Low** means defense in depth.
 
 | ID | Priority | Finding | Proposed fix |
 |---|---|---|---|
-| M4 | Medium | The MCP does not read the Safe state on chain, so it does not see a change of owners, threshold, modules, guard or fallback handler that was made before the self-call refusal or without this server. | Check 5.1 of the Helios plan reads the Safe state through Helios before each `commit`. |
 
 ### Backups
 

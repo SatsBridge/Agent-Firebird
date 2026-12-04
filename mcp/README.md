@@ -256,14 +256,16 @@ The deployment is external to this stack. HTTPS is required except for loopback
 and single-label Docker service names. The MCP container needs to resolve and
 reach that URL; its `localhost` refers to itself.
 
-- `vault_status`: log in with Phoenixd and return the validated Safe address.
+- `vault_status`: log in with Phoenixd and return the validated Safe address,
+  with `deployed` and `safeState` from the [chain checks](#chain-checks).
 - `get_vault_balance`: read native ETH at the finalized block through Helios.
 - `prepare_batch`: accept 1–20 calls, within the [EVM rules](#evm-rules). A call
   is a transfer `{op: "transfer", asset, to, amount}`, where `asset` is `native`
   or a token address, or a raw `{to, value, data}`. `amount` and `value` are
   decimal strings in base units (wei). Any batch deploys a new Safe.
 - `commit`: sign and pay a verified `accAbstOpK1`, then poll cached receipts.
-- `get_receipts`: return UserOperation results without triggering a chain rescan.
+- `get_receipts`: return UserOperation results without triggering a chain
+  rescan, each [compared with Helios](#chain-checks).
 
 `prepare_batch` logs in when necessary, but never signs the operation or pays.
 It checks the canonical Safe 1.4.1 / EntryPoint 0.7 contracts, 2-of-2 owners,
@@ -280,6 +282,33 @@ then pass its `accAbstOpK1` to `commit`:
 {"calls":[{"op":"transfer","asset":"native","to":"0xYOUR_RECIPIENT_ADDRESS","amount":"1000000000000000"}]}
 ```
 
+#### Chain checks
+
+The vault reads these facts from Helios (`EVM_RPC_URL`), not from the backend.
+The RPC must name itself Helios on Sepolia, and its latest block must be at most
+5 minutes old. This checks the configuration; the RPC names itself. All reads of
+one check use one block. There is no switch and no unverified fallback: a
+stopped or lagging Helios stops `prepare_batch` and `commit`. The Lightning
+tools do not depend on it.
+
+- `prepare_batch`, and `commit` before every signature of an unpaid batch: a
+  deployed Safe must have the SafeProxy 1.4.1 code, the pinned singleton, the
+  two owners of the login, threshold 2, only the 4337 module, no guard and the
+  4337 fallback handler. Else `safe_state_mismatch: <field>`. A paid batch is
+  not checked again.
+- Deployment: the code on chain decides. An operation has factory data exactly
+  while the Safe has no code. Else `deployment_mismatch`: retry in about one
+  minute when Helios or the backend is behind, or prepare a new batch when the
+  Safe was deployed after `prepare_batch`.
+- Receipts (`commit`, `get_receipts`): `verified` is `true`, `false` (with
+  `mismatch` and `error`, or with `reason` when the chain could not be read),
+  `pending` (Helios has no answer yet; normal for about a minute) or
+  `out_of_window` (older than 8191 blocks, about 27 hours). `finalized` tells
+  whether the block is final. A mismatch is written to the vault audit as
+  `receipt_mismatch`. `get_receipts` verifies at most 20 rows, newest first,
+  within 60 s. The check never changes the `status` of `commit`.
+- `commit.intent` in `audit.jsonl` records the block of the check.
+
 The first accepted login pins the Safe and owner in `/data/vault/safe.json`.
 Set `SATSBRIDGE_SAFE_ADDRESS` to an independently verified Safe address to
 replace this first-use trust. The `vault_data` volume preserves this pin and
@@ -291,7 +320,7 @@ Only one commit per operation runs at a time in each MCP process. A payment
 with an unknown outcome is reconciled before another attempt; absence of a
 record after a timeout is not proof of failure. Once paid, later commits only
 look for receipts. An EVM revert still spends the Lightning fee. Receipts are
-backend reports; verify material results against the chain separately.
+backend reports until Helios confirms them.
 
 An operation is completed when `commit` gets its final receipt, successful or
 not. Calls that already wait for that run get the same result. Later `commit`

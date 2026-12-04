@@ -1,0 +1,229 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { encodeFunctionData, keccak256, pad, parseAbi } from "viem";
+import { VaultClient } from "../dist/vault/client.js";
+import { PROXY_RUNTIME_HASH } from "../dist/vault/constants.js";
+import { initializer, PINNED, validateSafe } from "../dist/vault/security.js";
+import { PaymentFailedError } from "../dist/phoenixd/client.js";
+import { backend, calls, ownerAddress, ownerKey, paymentHash, rawSafe, receipt, safeAddress } from "./fixtures/vault.mjs";
+import { eventLog, RUNTIME, SENTINEL } from "./fixtures/chain.mjs";
+
+const OTHER = "0x1111111111111111111111111111111111111111";
+const safe = validateSafe(rawSafe, ownerKey, ownerAddress, safeAddress);
+const factory = { factory: PINNED.safeProxyFactoryAddress, factoryData: encodeFunctionData({
+  abi: parseAbi(["function createProxyWithNonce(address singleton, bytes initializer, uint256 saltNonce)"]),
+  functionName: "createProxyWithNonce", args: [PINNED.safeSingletonAddress, initializer(safe), safe.saltNonce] }) };
+
+async function setup(t, overrides = {}) {
+  const server = await backend();
+  const dataDir = await mkdtemp(`${tmpdir()}/firebird-chain-`);
+  const client = new VaultClient(server.phoenixd, { base: server.base, rpc: `${server.base}/rpc`, dataDir,
+    maxFeeSat: 100, timeoutMs: 5000, loginTimeoutMs: 5000, ...overrides });
+  t.after(async () => { client.close(); await server.close(); await rm(dataDir, { recursive: true, force: true }); });
+  const rpc = () => server.state.requests.filter(request => request.url === "/rpc").map(request => JSON.parse(request.body));
+  const prepares = () => server.state.requests.filter(request => request.url === "/prepare").length;
+  const audit = async type => (await readFile(`${dataDir}/audit.jsonl`, "utf8"))
+    .trim().split("\n").map(line => JSON.parse(line)).filter(event => event.type === type);
+  return { ...server, client, dataDir, rpc, prepares, audit };
+}
+const unsigned = state => assert.deepEqual([state.signs, state.payments], [1, 0]);
+
+test("the proxy runtime hash is the one of the pinned proxy code", () => {
+  assert.equal((RUNTIME.length - 2) / 2, 171);
+  assert.equal(keccak256(RUNTIME), PROXY_RUNTIME_HASH);
+});
+
+test("a matching Safe passes; one check reads one block and commit.intent records it", async t => {
+  const { client, state, rpc, audit } = await setup(t);
+  const plan = await client.prepare(calls);
+  const reads = rpc().filter(call => ["eth_getCode", "eth_getStorageAt", "eth_call"].includes(call.method));
+  assert.equal(reads.length, 7);
+  assert.deepEqual([...new Set(reads.map(call => call.params.at(-1)))], ["0xc8"]);
+  await client.commit(plan.accAbstOpK1, 0);
+  const [intent] = await audit("commit.intent");
+  assert.deepEqual([intent.block, intent.safeState, intent.deployed], ["200", "ok", true]);
+});
+
+const mismatches = [
+  ["code", { code: "0x6080" }],
+  ["singleton", { singleton: OTHER }],
+  ["owners", { owners: [...safe.owners.map(owner => owner.address), OTHER] }],
+  ["owners", { owners: [safe.owners[0].address, OTHER] }],
+  ["threshold", { threshold: 1n }],
+  ["modules", { modules: [PINNED.safe4337ModuleAddress, OTHER] }],
+  ["modules", { next: OTHER }],
+  ["guard", { guard: pad(OTHER) }],
+  ["fallbackHandler", { handler: OTHER }],
+];
+for (const [field, patch] of mismatches) test(`prepare and commit refuse a changed Safe: ${field} ${Object.keys(patch)}`, async t => {
+  const { client, state, prepares, audit } = await setup(t);
+  const plan = await client.prepare(calls);
+  Object.assign(state.chain, patch);
+  const refusal = new RegExp(`safe_state_mismatch: ${field}`);
+  await assert.rejects(client.commit(plan.accAbstOpK1, 0), refusal);
+  await assert.rejects(client.prepare([{ ...calls[0], value: "1" }]), refusal);
+  assert.equal(prepares(), 1);
+  unsigned(state);
+  assert.deepEqual(await audit("commit.intent"), []);
+  assert.equal((await client.status()).safeState, `mismatch: ${field}`);
+});
+
+test("the order of the owners does not matter", async t => {
+  const { client, state } = await setup(t);
+  state.chain.owners = [...state.chain.owners].reverse();
+  await client.prepare(calls);
+});
+
+const failures = [
+  ["a stale head", state => { state.chain.age = 301; }, /evm_state_stale/],
+  ["an RPC that is not Helios", state => { state.chain.version = "Geth/v1"; }, /evm_rpc_unverified/],
+  ["another chain", state => { state.chainId = "0x1"; }, /evm_rpc_unverified/],
+  ["an unreachable RPC", state => { state.chain.down = true; }, /evm_state_unavailable/],
+  ["a hung read", state => { state.chain.hang.add("eth_getCode"); }, /evm_state_unavailable/],
+];
+for (const [name, break_, refusal] of failures) test(`${name} stops prepare and commit without a signature or payment`, async t => {
+  const first = await setup(t, { chainTimeoutMs: 300 });
+  break_(first.state);
+  await assert.rejects(first.client.prepare(calls), refusal);
+  assert.equal(first.prepares(), 0);
+  unsigned(first.state);
+  const status = await first.client.status();
+  assert.deepEqual([status.safeState, status.deployed], ["unavailable", null]);
+  const second = await setup(t, { chainTimeoutMs: 300 });
+  const plan = await second.client.prepare(calls);
+  break_(second.state);
+  await assert.rejects(second.client.commit(plan.accAbstOpK1, 0), error => refusal.test(error.message) && !/private/.test(error.message));
+  unsigned(second.state);
+});
+
+test("every new signature checks the chain again, and a paid batch does not", async t => {
+  const { client, state } = await setup(t);
+  const plan = await client.prepare(calls);
+  state.payError = new PaymentFailedError("refused", paymentHash);
+  assert.equal((await client.commit(plan.accAbstOpK1, 0)).status, "payment_failed");
+  state.chain.threshold = 1n;
+  await assert.rejects(client.commit(plan.accAbstOpK1, 0), /safe_state_mismatch: threshold.*can still execute/);
+  assert.deepEqual([state.signs, state.payments], [2, 1]);
+  state.paymentStatus = { status: "succeeded", sentSat: 11, routingFeeSat: 1 };
+  state.chain.down = true;
+  assert.equal((await client.commit(plan.accAbstOpK1, 0)).status, "pending");
+});
+
+test("factory data must agree with the code on chain", async t => {
+  const first = await setup(t);
+  first.state.chain.code = "0x";
+  await assert.rejects(first.client.prepare(calls), /deployment_mismatch.*retry in about one minute/);
+  first.state.operationPatch = factory;
+  const deploy = await first.client.prepare(calls);
+  first.state.chain.code = RUNTIME;
+  await assert.rejects(first.client.commit(deploy.accAbstOpK1, 0), /deployment_mismatch.*prepare a new batch/);
+  await assert.rejects(first.client.prepare([{ ...calls[0], value: "1" }]), /deployment_mismatch.*retry in about one minute/);
+  unsigned(first.state);
+});
+
+test("the chain alone sets deployed, and the next batch needs no restart", async t => {
+  const { client, state } = await setup(t);
+  state.loginPatch = { accAbstDeployed: true };
+  state.chain.code = "0x";
+  assert.deepEqual(await client.status(), { address: safeAddress, chainId: 11155111, deployed: false, safeState: "ok" });
+  assert.equal(client.session.current.deployed, false);
+  state.operationPatch = factory;
+  const deploy = await client.prepare(calls);
+  state.receiptRows = [receipt(deploy.userOpHash, false)];
+  assert.equal((await client.commit(deploy.accAbstOpK1, 0)).status, "committed");
+  assert.equal(client.session.current.deployed, false);
+  state.chain.code = RUNTIME;
+  state.operationPatch = undefined;
+  state.paymentStatus = { status: "none" };
+  await client.prepare([{ ...calls[0], value: "1" }]);
+  assert.equal(client.session.current.deployed, true);
+});
+
+const HASH = `0x${"aa".repeat(32)}`;
+const TX = `0x${"ef".repeat(32)}`;
+const logged = (patch = {}) => eventLog({ userOpHash: HASH, sender: safeAddress, ...patch });
+async function reported(t, found, overrides) {
+  const context = await setup(t, overrides);
+  context.state.receiptRows = [receipt(HASH)];
+  if (found) context.state.chain.receipts.set(TX, found);
+  return context;
+}
+
+test("a receipt that the chain confirms is verified and says whether it is final", async t => {
+  const { client, state } = await reported(t, logged());
+  const [row] = await client.receipts();
+  assert.deepEqual([row.verified, row.finalized, row.mismatch, row.error], [true, true, undefined, undefined]);
+  state.chain.finalized = 100;
+  assert.equal((await client.receipts())[0].finalized, false);
+});
+
+for (const [name, found, field] of [
+  ["another block", logged({ block: 124 }), "block"],
+  ["no log", { block: 123, logs: [] }, "log"],
+  ["a log of another contract", logged({ address: OTHER }), "log"],
+  ["a log of another operation", logged({ userOpHash: `0x${"bb".repeat(32)}` }), "log"],
+  ["a log of another sender", logged({ sender: OTHER }), "log"],
+  ["a failed operation", logged({ success: false }), "success"],
+  ["another gas cost", logged({ cost: 1n }), "actualGasCost"],
+  ["other gas used", logged({ used: 1n }), "actualGasUsed"],
+]) test(`a receipt with ${name} is shown and reported as a mismatch`, async t => {
+  const { client, audit } = await reported(t, found);
+  const [row] = await client.receipts();
+  assert.equal(row.verified, false);
+  assert.equal(row.mismatch, field);
+  assert.match(row.error, new RegExp(`receipt_mismatch: ${field}`));
+  assert.equal(row.success, true);
+  const [event] = await audit("receipt_mismatch");
+  assert.deepEqual([event.userOpHash, event.transactionHash, event.mismatch], [HASH, TX, field]);
+});
+
+test("a receipt that Helios cannot show yet is pending; an old one is out of window", async t => {
+  const { client, state } = await reported(t);
+  assert.equal((await client.receipts())[0].verified, "pending");
+  state.chain.head = 123 + 8191;
+  assert.equal((await client.receipts())[0].verified, "out_of_window");
+});
+
+test("without Helios the receipts are listed as unverified with the reason", async t => {
+  const { client, state, audit } = await reported(t, logged());
+  await client.status();
+  state.chain.down = true;
+  const [row] = await client.receipts();
+  assert.equal(row.verified, false);
+  assert.match(row.reason, /evm_state_unavailable/);
+  assert.equal(row.mismatch, undefined);
+  state.chain.down = false;
+  state.chain.fail.add("eth_getTransactionReceipt");
+  assert.match((await client.receipts())[0].reason, /evm_state_unavailable/);
+  const slow = await reported(t, logged(), { receiptsTimeoutMs: 300 });
+  slow.state.chain.hang.add("eth_getTransactionReceipt");
+  assert.equal((await slow.client.receipts())[0].verified, "pending");
+});
+
+test("at most 20 receipts are verified, newest first", async t => {
+  const { client, state, rpc } = await setup(t);
+  state.receiptRows = Array.from({ length: 22 }, (_, index) => {
+    const row = receipt(HASH);
+    row.receipt.receipt = { transactionHash: `0x${index.toString(16).padStart(64, "0")}`, blockNumber: `${100 + index}n` };
+    return row;
+  });
+  const rows = await client.receipts();
+  assert.deepEqual([rows.length, rows[0].blockNumber, rows.at(-1).blockNumber], [22, "121", "100"]);
+  assert.equal(rpc().filter(call => call.method === "eth_getTransactionReceipt").length, 20);
+  assert.deepEqual(rows.slice(20).map(row => row.verified), ["pending", "pending"]);
+});
+
+for (const [name, success, verified] of [["agrees", true, true], ["disagrees", false, false]]) {
+  test(`commit stays committed when the chain ${name} with the receipt`, async t => {
+    const { client, state, audit } = await setup(t);
+    const plan = await client.prepare(calls);
+    state.receiptRows = [receipt(plan.userOpHash)];
+    state.chain.receipts.set(TX, eventLog({ userOpHash: plan.userOpHash, sender: safeAddress, success }));
+    const result = await client.commit(plan.accAbstOpK1, 0);
+    assert.deepEqual([result.status, result.success, result.verified], ["committed", true, verified]);
+    assert.equal((await audit("receipt_mismatch")).length, success ? 0 : 1);
+    assert.equal((await audit("commit.receipt"))[0].receipt.verified, verified);
+  });
+}

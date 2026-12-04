@@ -7,6 +7,7 @@ import { bech32 } from "bech32";
 import { createPublicClient, http } from "viem";
 import { sepolia } from "viem/chains";
 import { PhoenixdClient, PaymentFailedError } from "../phoenixd/client.js";
+import { ChainVerifier, type ReportedReceipt, type SafeCheck } from "./chain.js";
 import { ownUrl, serviceUrl, VaultError } from "./lnurl.js";
 import { VAULT_INSTANCES, VaultSession, type Snapshot, type VaultInstance } from "./session.js";
 import { address, hash, prepareSchema, refuseSelfCall, same, uint, validatePrepared, wireCall, type Prepared, type WireCall } from "./security.js";
@@ -20,6 +21,8 @@ export type VaultOptions = {
   maxFeeSat: number;
   timeoutMs?: number;
   loginTimeoutMs?: number;
+  chainTimeoutMs?: number;
+  receiptsTimeoutMs?: number;
 };
 type Batch = {
   response: Prepared; session: Snapshot; calls: WireCall[]; paymentHash: string;
@@ -37,6 +40,13 @@ const receiptSchema = z.object({ receiptType: z.literal("userOp"), receipt: z.ob
 const DROPPED = "Operation expired unpaid and the backend has dropped it; it is not signed or paid again. Prepare a new one.";
 // The backend forgets an unpaid operation after 31 minutes; the signature itself never expires.
 const UNPAID_LIFETIME_MS = 35 * 60_000;
+const NOT_SYNCED = "Helios and the vault backend disagree on whether the Safe is deployed (deployment_mismatch); retry in about one minute.";
+const STALE_BATCH = "The Safe is deployed now, so this batch is stale (deployment_mismatch); prepare a new batch.";
+// An operation carries factory data exactly while the Safe has no code, give or take Helios lag.
+function requireDeployment({ deployed }: SafeCheck, factory: boolean, behind: string): void {
+  if (!deployed && !factory) throw new VaultError(NOT_SYNCED);
+  if (deployed && factory) throw new VaultError(behind);
+}
 function replayWarning({ signature, paid }: Batch): string {
   if (!signature) return "";
   const lead = signature === "done" ? " The" : " A signature was requested: if it reached the backend, the";
@@ -74,6 +84,7 @@ export function invoiceDeadline(invoice: string): number {
 
 export class VaultClient {
   readonly session: VaultSession;
+  private readonly chain: ChainVerifier;
   // shortcut: batches and commit locks are per process; add durable recovery for unattended restarts.
   private readonly batches = new Map<string, Batch>();
   private readonly completed = new Set<string>();
@@ -84,6 +95,10 @@ export class VaultClient {
     if (options.expectedSafe) address.parse(options.expectedSafe);
     if (!VAULT_INSTANCES.includes(this.instance)) throw new VaultError("Unsupported vault instance.");
     if (!Number.isSafeInteger(options.maxFeeSat) || options.maxFeeSat <= 0 || options.maxFeeSat > Math.floor(Number.MAX_SAFE_INTEGER / 1000)) throw new VaultError("Invalid vault fee ceiling.");
+    this.chain = new ChainVerifier(options.rpc, {
+      ...(options.chainTimeoutMs === undefined ? {} : { checkMs: options.chainTimeoutMs }),
+      ...(options.receiptsTimeoutMs === undefined ? {} : { receiptsMs: options.receiptsTimeoutMs }),
+    });
     this.session = new VaultSession({ base: options.base, instance: this.instance,
       sign: lnurl => phoenixd.lnurlAuth(lnurl), audit: event => this.audit(event),
       pin: (safe, ownerKey) => this.pin(safe, ownerKey),
@@ -143,9 +158,23 @@ export class VaultClient {
     body += decoder.decode();
     return JSON.parse(body) as unknown;
   }
+  // The only source of `deployed`: the session keeps the last value that Helios showed.
+  private async readSafe(session: Snapshot): Promise<SafeCheck> {
+    const check = await this.chain.safeState(address.parse(session.address), session.safe.owners.map(owner => owner.address));
+    const current = this.session.current;
+    if (current && same(current.address, session.address)) current.deployed = check.deployed;
+    return check;
+  }
+  private async requireSafe(session: Snapshot): Promise<SafeCheck> {
+    const check = await this.readSafe(session);
+    if (check.mismatch) throw new VaultError(`The Safe on chain is not the expected one (safe_state_mismatch: ${check.mismatch}); nothing was signed or paid.`);
+    return check;
+  }
   async status() {
     const session = await this.session.login();
-    return { address: session.address, chainId: 11155111, deployed: session.deployed };
+    const check = await this.readSafe(session).catch(() => undefined);
+    return { address: session.address, chainId: 11155111, deployed: check?.deployed ?? null,
+      safeState: !check ? "unavailable" : check.mismatch ? `mismatch: ${check.mismatch}` : "ok" };
   }
   async balance() {
     const session = await this.session.login();
@@ -178,11 +207,13 @@ export class VaultClient {
     this.requireCapacity();
     const session = await this.session.login();
     refuseSelfCall(checked, session.address);
+    const check = await this.requireSafe(session);
     const response = prepareSchema.parse(await this.request(session.prepareUrl, {
       method: "POST", body: new URLSearchParams({ calls: JSON.stringify(checked) }),
       headers: { "content-type": "application/x-www-form-urlencoded" },
     }));
     validatePrepared(response, session.safe, session.address, checked, this.options.base);
+    requireDeployment(check, Boolean(response.userOp.factory), NOT_SYNCED);
     const [invoice, node] = await Promise.all([this.phoenixd.decodeInvoice(response.feeInvoiceLn), this.phoenixd.getInfo()]);
     if (node.chain !== "testnet3" || invoice.chain !== node.chain || !Number.isSafeInteger(invoice.amount) || invoice.amount! <= 0
       || invoice.amount! % 1000 !== 0 || invoice.amount! > this.options.maxFeeSat * 1000 || response.serviceFeeMsat > invoice.amount!
@@ -205,6 +236,20 @@ export class VaultClient {
       next: "Call commit with accAbstOpK1 to sign and pay. Routing fees are additional; an EVM revert still spends the fee." };
   }
   async receipts() {
+    const { address: safe } = await this.session.login();
+    const rows = (await this.backendReceipts()).sort((a, b) => Number(BigInt(b.blockNumber) - BigInt(a.blockNumber)));
+    return this.verified(safe, rows);
+  }
+  private async verified(safe: string, rows: ReportedReceipt[]) {
+    const results = await this.chain.verifyReceipts(safe, rows);
+    return Promise.all(rows.map(async (row, index) => {
+      const result = results[index]!;
+      if (!result.mismatch) return { ...row, ...result };
+      await this.outcome({ type: "receipt_mismatch", userOpHash: row.userOpHash, transactionHash: row.transactionHash, mismatch: result.mismatch });
+      return { ...row, ...result, error: `receipt_mismatch: ${result.mismatch}. The backend report does not agree with the chain.` };
+    }));
+  }
+  private async backendReceipts(): Promise<ReportedReceipt[]> {
     const session = await this.session.login();
     const url = new URL(session.receiptsUrl);
     url.searchParams.set("rescan", "no");
@@ -263,8 +308,15 @@ export class VaultClient {
       else if (status.status === "pending" || (batch.attempted && status.status === "none")) {
         return { ...base, status: "payment_unknown", next: `Reconcile get_outgoing_by_hash; no new payment was sent.${replayWarning(batch)}` };
       } else {
-        if (Date.now() >= batch.expiresAt) throw new VaultError("Prepared operation expired. Reconcile before preparing again.");
-        await this.audit({ ...traced, type: "commit.intent", feeSat: batch.feeSat });
+        const requireFresh = () => {
+          if (Date.now() >= batch.expiresAt) throw new VaultError("Prepared operation expired. Reconcile before preparing again.");
+        };
+        requireFresh();
+        const check = await this.requireSafe(batch.session);
+        requireDeployment(check, Boolean(response.userOp.factory), STALE_BATCH);
+        // The reads take time.
+        requireFresh();
+        await this.audit({ ...traced, type: "commit.intent", feeSat: batch.feeSat, block: String(check.block), safeState: "ok", deployed: check.deployed });
         await authorize?.();
         // Sign afresh before every definite unpaid attempt; a restarted backend may have forgotten it.
         batch.signature ??= "requested";
@@ -295,17 +347,19 @@ export class VaultClient {
     }
     const deadline = Date.now() + waitMs;
     do {
+      let receipt: ReportedReceipt | undefined;
       try {
-        const receipt = (await this.receipts()).find(receipt => same(receipt.userOpHash, response.userOpHash));
-        if (receipt) {
-          const result = { ...base, status: "committed", ...receipt };
-          if (receipt.success && this.session.current) this.session.current.deployed = true;
-          await this.outcome({ ...traced, type: "commit.receipt", receipt });
-          this.completed.add(key);
-          this.batches.delete(key);
-          return result;
-        }
+        receipt = (await this.backendReceipts()).find(row => same(row.userOpHash, response.userOpHash));
       } catch { /* A failed lookup cannot undo a payment or prove an EVM failure. */ }
+      if (receipt) {
+        // The fee is paid, so the check against the chain only adds fields.
+        const checked = (await this.verified(batch.session.address, [receipt]))[0]!;
+        const result = { ...base, status: "committed", ...checked };
+        await this.outcome({ ...traced, type: "commit.receipt", receipt: checked });
+        this.completed.add(key);
+        this.batches.delete(key);
+        return result;
+      }
       if (Date.now() >= deadline) break;
       await delay(Math.min(1000, deadline - Date.now()));
     } while (Date.now() <= deadline);

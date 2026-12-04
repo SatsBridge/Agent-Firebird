@@ -6,6 +6,7 @@ import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { keccak256, parseTransaction, recoverTransactionAddress, encodeFunctionResult, parseAbi, zeroAddress } from "viem";
 import { runWallet } from "../dist/eth-wallet.js";
+import { chainResult, chainState } from "./fixtures/chain.mjs";
 
 const target = "0x1111111111111111111111111111111111111111";
 const txHash = `0x${"ab".repeat(32)}`;
@@ -118,4 +119,23 @@ test("Ethereum wallet rejects invalid arguments and keys", async t => {
   await assert.rejects(run([]), /Invalid Ethereum wallet key/);
   await writeFile(keyFile, "00".repeat(32));
   await assert.rejects(run([]), /Invalid Ethereum wallet key/);
+});
+test("safe-state checks a Safe through Helios without reading the key", async t => {
+  const chain = chainState();
+  const server = createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    const rpc = JSON.parse(body);
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result: rpc.method === "eth_chainId" ? "0xaa36a7" : chainResult(chain, rpc) }));
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); });
+  const run = () => runWallet(["safe-state", target], "/nonexistent", `http://127.0.0.1:${server.address().port}`);
+  assert.deepEqual(await run(), { address: target, block: "200", deployed: true, safeState: "ok", owners: chain.owners });
+  chain.threshold = 1n;
+  assert.equal((await run()).safeState, "mismatch: threshold");
+  chain.code = "0x";
+  assert.deepEqual(await run(), { address: target, block: "200", deployed: false, safeState: "ok", owners: [] });
+  await assert.rejects(runWallet(["safe-state"], "/nonexistent", "http://127.0.0.1:1"), /Usage/);
 });

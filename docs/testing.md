@@ -26,6 +26,7 @@ Use Node 24. The test command compiles TypeScript, then runs
 | `tests/server.test.mjs` | The real MCP server over an in-memory transport against a local fake Phoenixd: discovery, hints, instructions, each wallet tool, input refusal before any request, and error messages. |
 | `tests/http.test.mjs` | The HTTP transport on a loopback port with fake clients: token, Host and Origin refusals, body and session limits, idle close, shared vault across sessions, both protocol revisions, shutdown waits and settings. |
 | `tests/vault-*.test.mjs`, `tests/fixtures/` | Vault login, identity pin, operation checks, fee invoice checks, commit recovery, completed operations, the prepared batch limit and receipts against a local fake lnurl2evm. |
+| `tests/vault-chain.test.mjs`, `tests/fixtures/chain.mjs` | Safe state, deployment, freshness, RPC failures and receipt verification against a fake Helios. |
 | `tests/eth-wallet.test.mjs` | Sepolia CLI against a local JSON-RPC fixture. |
 | `tests/rpc-filter.test.mjs` | The temporary execution RPC filter against a local fake upstream: what it removes, byte-for-byte pass-through, errors without the URL. |
 | `tests/e2e-receipt.test.mjs` | The receipt check that the live E2E uses. |
@@ -97,7 +98,10 @@ gitleaks git --no-banner --redact .
 docker run --rm -i hadolint/hadolint < mcp/Dockerfile
 docker build --target build -t firebird-mcp-test ./mcp
 docker run --rm --network none -v "$PWD/mcp/tests:/app/tests:ro" \
-  -v "$PWD/mcp/e2e:/app/e2e:ro" firebird-mcp-test npm test
+  -v "$PWD/mcp/e2e:/app/e2e:ro" \
+  -v "$PWD/mcp/policygate.yaml:/app/policygate.yaml:ro" \
+  -v "$PWD/mcp/policygate.e2e.yaml:/app/policygate.e2e.yaml:ro" \
+  firebird-mcp-test npm test
 ```
 
 ## 3. Compose smoke

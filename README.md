@@ -242,7 +242,7 @@ docker compose --profile vault-test run --rm --build eth-wallet status
 
 Fund the printed address with Sepolia ETH. The key stays in
 `secrets/eth_wallet_key`; keep it to reuse this account. Never use a mainnet key.
-The CLI refuses RPCs that report a chain other than Sepolia. It supports four
+The CLI refuses RPCs that report a chain other than Sepolia. It supports five
 commands; amounts are integer wei, not ETH decimals:
 
 ```bash
@@ -251,6 +251,10 @@ docker compose --profile vault-test run --rm eth-wallet status
 
 # Finalized vault code, ETH balance, owners and threshold.
 docker compose --profile vault-test run --rm eth-wallet vault SAFE_ADDRESS
+
+# The Safe check that the vault runs before it signs: proxy code, singleton,
+# two owners, threshold, modules, guard and fallback handler. Needs Helios.
+docker compose --profile vault-test run --rm eth-wallet safe-state SAFE_ADDRESS
 
 # Fund the vault with 0.001 ETH plus the sender's gas cost.
 docker compose --profile vault-test run --rm eth-wallet send SAFE_ADDRESS 1000000000000000

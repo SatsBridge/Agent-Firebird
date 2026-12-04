@@ -3,11 +3,12 @@ import { pathToFileURL } from "node:url";
 import { createPublicClient, http, keccak256, parseAbi, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { sepolia } from "viem/chains";
+import { ChainVerifier } from "./vault/chain.js";
 import { address, hash } from "./vault/security.js";
-import { serviceUrl } from "./vault/lnurl.js";
+import { serviceUrl, VaultError } from "./vault/lnurl.js";
 
 export class WalletError extends Error {}
-const usage = "Usage: eth-wallet [status | vault ADDRESS | send ADDRESS WEI | receipt HASH]";
+const usage = "Usage: eth-wallet [status | vault ADDRESS | safe-state ADDRESS | send ADDRESS WEI | receipt HASH]";
 const abi = parseAbi(["function getOwners() view returns (address[])", "function getThreshold() view returns (uint256)"]);
 
 export async function runWallet(args: string[], keyFile: string, rpcUrl: string,
@@ -15,17 +16,22 @@ export async function runWallet(args: string[], keyFile: string, rpcUrl: string,
   const [command = "status", target, amount] = args;
   // Validate the entire command before opening a key file or contacting an RPC.
   if ((command === "status" && args.length > 1)
-    || (command === "vault" && args.length !== 2)
+    || ((command === "vault" || command === "safe-state") && args.length !== 2)
     || (command === "receipt" && args.length !== 2)
     || (command === "send" && args.length !== 3)
-    || !["status", "vault", "send", "receipt"].includes(command)) throw new WalletError(usage);
-  const to = command === "vault" || command === "send" ? address.parse(target) : undefined;
+    || !["status", "vault", "safe-state", "send", "receipt"].includes(command)) throw new WalletError(usage);
+  const to = ["vault", "safe-state", "send"].includes(command) ? address.parse(target) : undefined;
   const transactionHash = command === "receipt" ? hash.parse(target) as Hex : undefined;
   let value = 0n;
   if (command === "send") {
     if (!amount || !/^\d+$/.test(amount) || (value = BigInt(amount)) <= 0n || value >= 2n ** 256n) throw new WalletError("Amount must be positive decimal wei below 2^256.");
   }
   serviceUrl(rpcUrl);
+  if (command === "safe-state") {
+    // The check that the vault runs before it signs, without a login to compare the owners with.
+    const { block, deployed, owners, mismatch } = await new ChainVerifier(rpcUrl).safeState(to!);
+    return { address: to, block: block.toString(), deployed, safeState: mismatch ? `mismatch: ${mismatch}` : "ok", owners };
+  }
   const transport = http(rpcUrl, { timeout: 15_000, retryCount: 0 });
   const publicClient = createPublicClient({ chain: sepolia, transport });
   if (await publicClient.getChainId() !== sepolia.id) throw new WalletError("Ethereum test wallet requires Sepolia (11155111).");
@@ -79,7 +85,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.log(JSON.stringify(result));
   } catch (error) {
     // RPC errors can echo URLs, signed transactions or provider credentials.
-    console.error(error instanceof WalletError ? error.message : "Ethereum wallet request failed. Check input, key secret, Sepolia funding and Helios; reconcile any printed transaction hash before retrying.");
+    console.error(error instanceof WalletError || error instanceof VaultError ? error.message : "Ethereum wallet request failed. Check input, key secret, Sepolia funding and Helios; reconcile any printed transaction hash before retrying.");
     process.exitCode = 1;
   }
 }

@@ -12,7 +12,8 @@ import { binary, skip } from "./fixtures/binary.mjs";
 import { connect } from "./fixtures/mcp.mjs";
 import { connectModern } from "./fixtures/modern.mjs";
 import { policyDir } from "./fixtures/policy.mjs";
-import { backend, receipt } from "./fixtures/vault.mjs";
+import { backend, paymentHash, receipt } from "./fixtures/vault.mjs";
+import { PaymentFailedError } from "../dist/phoenixd/client.js";
 
 const TO = "0x1111111111111111111111111111111111111111";
 const STRANGER = "0x9999999999999999999999999999999999999999";
@@ -114,3 +115,26 @@ test("a batch above ask_above is committed only after the user agreed", { skip }
   const replay = JSON.parse(execFileSync(binary, ["replay", "--log", log]).toString());
   assert.deepEqual([replay.mismatches, replay.unverifiable], [[], []]);
 });
+
+for (const [name, edit] of [["enforce", policy => policy], ["observe", policy => policy.replace(/^(\s*)mode: enforce/m, "$1mode: observe")]]) {
+  test(`${name} cannot pass a changed Safe; the reservation of an unsigned commit is released, a signed one stays`, { skip }, async t => {
+    const { ok, call, state: server, dir } = await start(t, policy => edit(policy.replace("recipients: []", `recipients: ["${TO}"]`)));
+    const plan = await ok("prepare_batch", send("1000"));
+    const commit = () => call("commit", { accAbstOpK1: plan.accAbstOpK1, waitMs: 0 });
+    server.chain.threshold = 1n;
+    const refused = await commit();
+    assert.equal(refused.error, true);
+    assert.match(refused.text, /safe_state_mismatch: threshold/);
+    assert.deepEqual([server.signs, server.payments], [1, 0]);
+    assert.deepEqual(await holds(`${dir}/state`), []);
+    server.chain.threshold = 2n;
+    server.payError = new PaymentFailedError("refused", paymentHash);
+    assert.match((await commit()).text, /payment_failed/);
+    const reserved = await holds(`${dir}/state`);
+    assert.equal(reserved.length, 1);
+    server.chain.age = 600;
+    assert.match((await commit()).text, /evm_state_stale/);
+    assert.deepEqual((await holds(`${dir}/state`)).map(hold => hold.operation), reserved.map(hold => hold.operation));
+    assert.deepEqual([server.signs, server.payments], [2, 1]);
+  });
+}
