@@ -441,7 +441,10 @@ tools do not depend on it.
   whether the block is final. A mismatch is written to the vault audit as
   `receipt_mismatch`. `get_receipts` takes `userOpHash` and `limit` (default and most
   20), returns `receipts`, newest first, and `omitted`, and verifies the
-  returned rows within 60 s. The check never changes the `status` of `commit`.
+  returned rows within 60 s. `commit` repeats the read of its receipt while it is not confirmed and has
+  no mismatch, until `waitMs` of the call that started the run ends. Nothing
+  is signed or paid again, and the operation is completed either way. The
+  check never changes the `status` of `commit`.
 - A verified row may have `effect`, read from the logs of the Helios receipt
   between the previous operation boundary of the EntryPoint and the event of
   this operation: `kind` (`call`, `deploy`, `transfer` or `failed`),

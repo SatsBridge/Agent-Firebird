@@ -316,8 +316,20 @@ export class VaultClient {
       .sort((a, b) => Number(BigInt(b.blockNumber) - BigInt(a.blockNumber)));
     return { receipts: await this.verified(safe, rows.slice(0, limit)), omitted: Math.max(rows.length - limit, 0) };
   }
-  private async verified(safe: string, rows: ReportedReceipt[]) {
-    const results = await this.chain.verifyReceipts(safe, rows);
+  /** Helios lags the backend by up to a minute. Only the read is repeated, until `deadline`. */
+  private async confirmed(safe: string, receipt: ReportedReceipt, deadline: number) {
+    let checked = (await this.verified(safe, [receipt]))[0]!;
+    while (checked.verified !== true && checked.verified !== "out_of_window" && !checked.mismatch) {
+      await delay(Math.max(Math.min(1000, deadline - Date.now()), 0));
+      if (Date.now() >= deadline) break;
+      const next = (await this.verified(safe, [receipt], deadline - Date.now()))[0]!;
+      // A read that the deadline cut short says less than the one before it.
+      if (next.verified !== false || next.mismatch) checked = next;
+    }
+    return checked;
+  }
+  private async verified(safe: string, rows: ReportedReceipt[], budgetMs?: number) {
+    const results = await this.chain.verifyReceipts(safe, rows, budgetMs);
     return Promise.all(rows.map(async (row, index) => {
       const result = results[index]!;
       if (!result.mismatch) return { ...row, ...result };
@@ -429,7 +441,7 @@ export class VaultClient {
       } catch { /* A failed lookup cannot undo a payment or prove an EVM failure. */ }
       if (receipt) {
         // The fee is paid, so the check against the chain only adds fields.
-        const checked = (await this.verified(batch.session.address, [receipt]))[0]!;
+        const checked = await this.confirmed(batch.session.address, receipt, deadline);
         const result = { ...base, status: "committed", ...checked };
         await this.outcome({ ...traced, type: "commit.receipt", receipt: checked });
         this.completed.add(key);

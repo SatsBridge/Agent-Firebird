@@ -174,12 +174,12 @@ export class ChainVerifier {
   }
 
   /** Compares backend receipts, newest first, with the chain. Never throws. */
-  async verifyReceipts(safe: string, reports: readonly ReportedReceipt[]): Promise<Verification[]> {
+  async verifyReceipts(safe: string, reports: readonly ReportedReceipt[], budgetMs = Infinity): Promise<Verification[]> {
     if (!reports.length) return [];
-    const deadline = Date.now() + (this.limits.receiptsMs ?? 60_000);
+    const deadline = Date.now() + Math.min(this.limits.receiptsMs ?? 60_000, budgetMs);
     let chain: { client: ReturnType<ChainVerifier["client"]>; number: bigint; finalized: bigint };
     try {
-      chain = await within(this.checkMs, this.head().then(async head =>
+      chain = await within(Math.min(this.checkMs, budgetMs), this.head().then(async head =>
         ({ ...head, finalized: (await head.client.getBlock({ blockTag: "finalized" })).number })));
     } catch (error) {
       return reports.map(() => ({ verified: false, reason: reasonOf(error) }));

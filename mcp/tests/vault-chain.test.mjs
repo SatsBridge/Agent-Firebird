@@ -368,3 +368,43 @@ test("a userOpHash finds an old receipt, in any case, and only it is verified", 
   assert.equal(rpc().filter(call => call.method === "eth_getTransactionReceipt").length, 1);
   assert.deepEqual(await client.receipts({ userOpHash: `0x${"dd".repeat(32)}` }), { receipts: [], omitted: 0 });
 });
+
+async function paidWith(t, found, waitMs, later) {
+  const context = await setup(t);
+  const plan = await context.client.prepare(calls);
+  context.state.receiptRows = [receipt(plan.userOpHash)];
+  if (found) context.state.chain.receipts.set(TX, found(plan.userOpHash));
+  if (later) setTimeout(() => later(context.state.chain, plan.userOpHash), 300);
+  const started = Date.now();
+  const result = await context.client.commit(plan.accAbstOpK1, waitMs);
+  return { ...context, plan, result, took: Date.now() - started };
+}
+const confirmed = userOpHash => eventLog({ userOpHash, sender: safeAddress });
+
+test("commit waits for Helios within waitMs, then answers verified once", async t => {
+  const { result, state, audit, rpc } = await paidWith(t, undefined, 8000, (chain, hash) => chain.receipts.set(TX, confirmed(hash)));
+  assert.deepEqual([result.status, result.verified], ["committed", true]);
+  assert.ok(rpc().filter(call => call.method === "eth_getTransactionReceipt").length > 1);
+  assert.deepEqual([state.signs, state.payments], [2, 1]);
+  assert.equal((await audit("commit.receipt")).length, 1);
+});
+
+test("commit answers pending when waitMs ends first, and the operation is completed", async t => {
+  const { result, client, plan, took } = await paidWith(t, undefined, 1500);
+  assert.deepEqual([result.status, result.verified], ["committed", "pending"]);
+  assert.ok(took >= 1000 && took < 4000, String(took));
+  await assert.rejects(client.commit(plan.accAbstOpK1, 0), /already completed/);
+});
+
+test("a hanging Helios does not stretch commit far past waitMs, and pending stays pending", async t => {
+  const { result, took } = await paidWith(t, undefined, 1500, chain => chain.hang.add("eth_getBlockByNumber"));
+  assert.equal(result.verified, "pending");
+  assert.ok(took < 4000, String(took));
+});
+
+test("a mismatch ends the wait at once", async t => {
+  const { result, took, audit } = await paidWith(t, userOpHash => eventLog({ userOpHash, sender: safeAddress, cost: 1n }), 8000);
+  assert.deepEqual([result.verified, result.mismatch], [false, "actualGasCost"]);
+  assert.ok(took < 4000, String(took));
+  assert.equal((await audit("receipt_mismatch")).length, 1);
+});
