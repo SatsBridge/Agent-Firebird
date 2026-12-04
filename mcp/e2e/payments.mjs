@@ -71,7 +71,7 @@ try {
   child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
   const tools = await rpc("tools/list");
   for (const name of ["create_invoice", "decode_invoice", "pay_invoice", "get_outgoing_by_hash", "get_incoming_by_hash",
-    "decode_offer", "create_offer", "get_outgoing_by_id", "list_incoming"]) {
+    "decode_offer", "create_offer", "get_outgoing_by_id", "list_incoming", "list_outgoing", "get_policy"]) {
     assert.ok(tools.tools.some(tool => tool.name === name), `Missing tool ${name}`);
   }
 
@@ -96,6 +96,11 @@ try {
     assert.ok(mainInfo.channels.length > 0 && peerInfo.channels.length > 0
       && mainBalance.balanceSat > amountSat && peerBalance.balanceSat > amountSat,
     "E2E wallets need channels and spendable testnet sats for the payment amount plus routing fees. Fund the addresses above, then rerun.");
+
+    const policy = await tool("get_policy");
+    assert.equal(policy.mode, "enforce");
+    assert.equal(policy.spend_enabled, true);
+    assert.ok(amountSat <= policy.limits.max_payment_sat, "E2E_AMOUNT_SAT is over max_payment_sat of the E2E policy");
 
     const unknown = await tool("get_incoming_by_hash", { paymentHash: "00".repeat(32) });
     assert.deepEqual(unknown, { status: "unknown" });
@@ -158,6 +163,17 @@ try {
     assert.ok(!/preimage|lntb/.test(JSON.stringify(settled)));
     console.log("PASS descriptionHash invoice found by externalId, unpaid then paid");
 
+    const overSat = policy.limits.max_payment_sat + 1;
+    const over = await peer.createInvoice({ amountSat: overSat, description: "Firebird E2E over the limit", expirySeconds: 600 });
+    const history = async () => (await tool("list_outgoing", { includeUnsuccessful: true })).map(row => row.paymentId);
+    const before = await history();
+    console.log(`Expecting a refusal of ${overSat} sat, paymentHash=${over.paymentHash}`);
+    const refused = await rpc("tools/call", { name: "pay_invoice", arguments: { invoice: over.serialized } });
+    assert.equal(refused.isError, true, "A payment over the limit was not refused");
+    assert.equal(JSON.parse(refused.content[0].text).code, "max_payment");
+    assert.equal((await tool("get_outgoing_by_hash", { paymentHash: over.paymentHash })).status, "none");
+    assert.deepEqual(await history(), before);
+    console.log("PASS payment over max_payment_sat refused and not sent");
   }
 } catch (error) {
   // Client errors may contain raw upstream responses and payment preimages.

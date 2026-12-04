@@ -29,6 +29,20 @@ Use Node 24. The test command compiles TypeScript, then runs
 | `tests/eth-wallet.test.mjs` | Sepolia CLI against a local JSON-RPC fixture. |
 | `tests/rpc-filter.test.mjs` | The temporary execution RPC filter against a local fake upstream: what it removes, byte-for-byte pass-through, errors without the URL. |
 | `tests/e2e-receipt.test.mjs` | The receipt check that the live E2E uses. |
+| `tests/policy-engine.test.mjs`, `tests/policy-guard.test.mjs`, `tests/policy-edges.test.mjs` | The `policygate` adapter and its failures, modes, holds, budgets, spend lock, restore and `policy-holds`, with a stub binary and a fake Phoenixd. |
+| `tests/policy-config.test.mjs` | Both policy files name every registered tool. |
+| `tests/policy-binary.test.mjs` | The real `policygate` behind the real server. |
+
+`tests/policy-binary.test.mjs` needs a `policygate` binary. It takes
+`POLICYGATE_BIN`, then `/usr/local/bin/policygate` (present in the Docker test
+stage), then builds one with Go from the fork sources in `POLICYGATE_SRC`.
+Without any of these its 4 tests are skipped with a message:
+
+```bash
+POLICYGATE_SRC=../../PolicyApprovalGate npm test
+```
+
+The Go tests of the fork run in the image build; a failure stops the build.
 
 Pass criteria:
 
@@ -46,19 +60,21 @@ Each new or changed tool must have these tests:
    read (`readOnlyHint`), write (no hint), or spend (`destructiveHint`).
 2. **Request.** One authenticated request to the correct path and method,
    with the expected form body or query.
-3. **Input refusal.** Invalid input fails before any request: wrong types,
+3. **Policy.** The tool has an entry in both policy files, with the correct
+   kind. A refused call sends no request.
+4. **Input refusal.** Invalid input fails before any request: wrong types,
    bounds, path characters, unknown fields (`sendAll`, `webhookUrl`), and
    phoenixd limits (description length, description or hash).
-4. **Redaction.** No preimage, invoice, payer key or blinded path in the
+5. **Redaction.** No preimage, invoice, payer key or blinded path in the
    result. Counterparty text is one plain line.
-5. **Errors.** An upstream error body never reaches the MCP result.
+6. **Errors.** An upstream error body never reaches the MCP result.
 
 A spend tool must also have:
 
-6. **Success, failure, unknown.** Success shape, explicit phoenixd failure,
+7. **Success, failure, unknown.** Success shape, explicit phoenixd failure,
    and an unknown outcome for a timeout, dropped connection, HTTP error and
    unrecognized body. The request is sent once.
-7. **Reconciliation text.** The unknown-outcome message names the lookup
+8. **Reconciliation text.** The unknown-outcome message names the lookup
    for that tool: `get_outgoing_by_hash`.
 
 ## 2. CI
@@ -103,7 +119,7 @@ Pass criteria:
   or with a wrong one, the answer is 401.
 - `ss -ltn` shows the published ports on `127.0.0.1` only.
 - `docker compose exec -T mcp node dist/index.js` still answers over stdio.
-- `tools/list` returns 21 tools. Without `SATSBRIDGE_URL`, `vault_status`
+- `tools/list` returns 22 tools. Without `SATSBRIDGE_URL`, `vault_status`
   answers that the vault is not configured.
 - Read tools work on the new wallet: `get_info` (chain `testnet3`),
   `get_balance`, `get_swap_in_address`, `list_outgoing`, `list_incoming`
@@ -111,6 +127,13 @@ Pass criteria:
   (`none`), `get_outgoing_by_id` (`none`).
 - `create_offer` with `decode_offer`, and `create_invoice` with
   `descriptionHash`, succeed.
+- `get_policy` shows mode `enforce`, the limits of `mcp/policygate.yaml` and
+  `spend_enabled: true`.
+- `create_invoice` over `max_amount_sat` gets `max_amount`. `pay_invoice` for
+  an own invoice over `max_payment_sat` gets `max_payment`, and
+  `list_outgoing` stays empty.
+- `policygate check-config` accepts the mounted config; `/data/policy/audit.jsonl`
+  has mode `0600`; `policy-holds list` answers.
 - With `SATSBRIDGE_URL` set to an unreachable host, `vault_status` fails
   closed. No audit entry, login signature or payment occurs.
 - `docker inspect`: UID 1000, read-only root, all capabilities dropped,
@@ -125,7 +148,8 @@ login timeout. Give the smoke client a timeout longer than that.
 ## 4. Live Lightning E2E
 
 The `e2e` profile starts `phoenixd-peer`, a second testnet3 wallet with its
-own seed and secrets. The runner `mcp/e2e/payments.mjs` starts the real MCP
+own seed and secrets. The server runs in `enforce` mode with
+`mcp/policygate.e2e.yaml`; its holds and audit are in memory (`tmpfs`). The runner `mcp/e2e/payments.mjs` starts the real MCP
 executable over stdio in the production image. It uses the peer's API
 directly as the counterparty.
 
@@ -137,12 +161,13 @@ Steps and pass criteria. `A` is `E2E_AMOUNT_SAT` (default 10).
 
 | # | Step | Pass criteria |
 |---|---|---|
-| 1 | `tools/list` | All payment tools are present. |
+| 1 | `tools/list`, `get_policy` | All payment tools are present. Mode `enforce`, spending enabled, `A` is at most `max_payment_sat`. |
 | 2 | `get_incoming_by_hash` for an unknown hash | `unknown` |
 | 3 | `decode_invoice`, then `pay_invoice` for a peer invoice | Chain, hash, amount and description match. Payment succeeds without a preimage. `get_outgoing_by_hash` gives `succeeded` and `sentSat = A + fee`. The peer has a paid incoming record for `A`. |
 | 4 | `create_invoice`; the peer pays it | Before: `pending` with a future `expiresAt`. After: `paid` with `receivedSat = A`. |
 | 5 | `create_offer` with an amount; `decode_offer` | Chain, amount and description match. |
 | 6 | `create_invoice` with `descriptionHash` and `externalId`; the peer pays it | `list_incoming` with the external ID shows one unpaid row, then one paid row with `receivedSat = A`, without preimage or invoice. |
+| 7 | `pay_invoice` for a peer invoice of `max_payment_sat + 1` | Error with code `max_payment`. `get_outgoing_by_hash` gives `none`, and `list_outgoing` has the same rows as before. |
 
 The runner prints each payment hash before it pays. Any failure gives a nonzero
 exit status.

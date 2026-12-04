@@ -1,7 +1,7 @@
 # Policy engine plan: PolicyApprovalGate in the MCP service
 
-Date: 2026-12-03. Status: approved design; stage 0 done on 2026-12-04, stage 1
-not started.
+Date: 2026-12-03. Status: stage 0 done on 2026-12-04; stage 1 steps 1.1 to 1.7
+done, rollout (5.15) open.
 Revision 2: stage 1 adds PolicyApprovalGate itself to the `mcp` service
 (revision 1 ported only its model to TypeScript).
 Revision 3: stage 0 (HTTP transport) added before stage 1; stage 1 sections are now 5.x.
@@ -584,8 +584,10 @@ The decisions are in the [security review](mcp-security-review.md#policy-engine-
 
 Open:
 
-- Engine: a Go fork of PAG, as written here, or a TypeScript port. Not decided.
-- How `policy-holds` changes holds while the server keeps the lock.
+- Engine: a Go fork of PAG is built. A TypeScript port as a second engine stays
+  open (stage 3).
+- `policy-holds release` takes the spend lock, so it works only while `mcp` is
+  stopped (chosen in step 1.6, not confirmed by the owner).
 - Login substitution (proposal, not agreed): today a login signature over any
   `k1` is usable as a Safe owner signature. The backend would add `nonce` to the
   login LNURL with `k1 = sha256("login" || nonce)`, and `mcp` or Phoenixd would

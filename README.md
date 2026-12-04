@@ -8,7 +8,7 @@ Ethereum state without trust in an RPC provider.
 | `phoenixd` | Lightning wallet: phoenixd 0.9.3 built from the [SatsBridge fork](https://github.com/SatsBridge/phoenixd) (see [Phoenixd fork](#phoenixd-fork)). Signs LNURL-auth, pays and receives. | Bitcoin testnet3 | Seed in its volume |
 | `helios` | Ethereum light client (a16z Helios 0.12.1). Verifies execution data against the beacon chain and serves it as JSON-RPC. | Sepolia | None |
 | `helios-rpc` | Temporary filter between Helios and the execution RPC (see [Known limits](#known-limits-tested-2026-12-03)). Holds the RPC URL. | Sepolia | RPC URL |
-| `mcp` | Phoenixd tools and optional LNURL vault tools over MCP: HTTP in Compose, stdio on request. | Lightning and EVM Docker networks | Phoenixd API password, MCP token |
+| `mcp` | Phoenixd tools and optional LNURL vault tools over MCP: HTTP in Compose, stdio on request. An [operator policy](#operator-policy) checks each call. | Lightning and EVM Docker networks | Phoenixd API password, MCP token |
 
 The wallet and light client are on separate Docker networks, so neither can reach the
 other directly. The MCP service joins both networks for vault operations. All APIs are published on `127.0.0.1` only.
@@ -42,24 +42,50 @@ HELIOS_EXECUTION_RPC=https://your-provider/key scripts/init-secrets.sh
 
 ## Phoenixd MCP
 
-The MCP service has 21 tools: 16 wallet tools and five vault tools.
+The MCP service has 22 tools: 16 wallet tools, five vault tools and `get_policy`.
 
 | Group | Tools |
 |---|---|
 | Node | `get_info`, `get_balance`, `estimate_liquidity_fees` |
+| Policy | `get_policy` |
 | Receive | `create_invoice` (description or `descriptionHash`), `create_offer`, `get_offer`, `get_ln_address`, `get_swap_in_address` |
 | Inspect | `decode_invoice`, `decode_offer` |
 | Pay | `pay_invoice` |
 | Status and history | `get_incoming_by_hash`, `get_outgoing_by_hash`, `get_outgoing_by_id`, `list_incoming`, `list_outgoing` |
 | Vault | `vault_status`, `get_vault_balance`, `prepare_batch`, `commit`, `get_receipts` |
 
-Payments execute directly. Anyone who has the MCP token, or can start a
-process in the container, has authority to spend the wallet balance. No tool
+An [operator policy](#operator-policy) checks each call and limits each spend.
+Anyone who has the MCP token has authority to spend within those limits.
+Anyone who can start a process in the container, or can read `secrets/`, can go
+around the policy and spend the whole balance. No tool
 signs a caller-provided LNURL challenge; only the vault asks Phoenixd for
 signatures, after its own checks. Tool hints mark `pay_invoice` and `commit` as
 destructive, and the server instructions tell the client to get approval before
-it calls them. Hints and instructions are advice to the client. They do not
-enforce limits. There is no `sendAll`, no invoice webhook and no channel close.
+it calls them. Hints and instructions are advice to the client. The limits are
+in the operator policy. There is no `sendAll`, no invoice webhook and no channel close.
+
+### Operator policy
+
+`policygate`, built into the `mcp` image from the
+[SatsBridge fork of PolicyApprovalGate](https://github.com/SatsBridge/PolicyApprovalGate),
+judges each tool call before it runs. The policy is
+[`mcp/policygate.yaml`](mcp/policygate.yaml), mounted read-only. Its limits are
+small testnet values, not reviewed for real funds:
+
+| Limit | Default |
+|---|---|
+| One payment (`pay_invoice`) | 100 sat |
+| One MCP process, until restart | 300 sat |
+| Wallet, 24 hours | 1000 sat |
+| Lightning fee reserve, added to each spend | 5 sat + 1 % |
+| Vault batch fee (`commit`) | 100 sat |
+| `create_invoice`, `create_offer` amount | 5000 sat |
+
+`get_policy` shows the mode, the limits and the remaining budget. A refused call
+returns a code, the matched rule and a reason. After you edit the policy, run
+`docker compose up -d --force-recreate mcp`. Modes, deny codes, holds and the
+audit log are described in the
+[MCP guide](mcp/README.md#operator-policy).
 
 ### Connect over HTTP
 
@@ -171,14 +197,16 @@ Run the live test once both wallets are ready.
 
 ```bash
 docker compose --profile e2e run --rm --build mcp-e2e
-# Optional amount for each direction.
+# Optional amount for each direction, at most max_payment_sat (100).
 E2E_AMOUNT_SAT=100 docker compose --profile e2e run --rm --build mcp-e2e
 ```
 
 The runner starts the real MCP executable over stdio. It pays a BOLT11 invoice
 in both directions, creates and decodes an offer, and has the peer pay a
 `descriptionHash` invoice that it then finds with `list_incoming` by external
-ID. Each payment requires a settled sender record and a matching paid receiver
+ID. It runs in `enforce` mode with
+[`mcp/policygate.e2e.yaml`](mcp/policygate.e2e.yaml) and checks that a payment
+over `max_payment_sat` is refused and not sent. Each payment requires a settled sender record and a matching paid receiver
 record with the expected hash and amount.
 Missing funding or failed settlement produces a nonzero exit status.
 

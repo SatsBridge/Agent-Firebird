@@ -1,7 +1,8 @@
 # Phoenixd MCP
 
-This service exposes 16 Phoenixd tools over MCP, plus five LNURL vault tools
-that work when a vault is configured. In Compose it serves Streamable HTTP with a bearer token; the
+This service exposes 16 Phoenixd tools over MCP, five LNURL vault tools that
+work when a vault is configured, and `get_policy`. An
+[operator policy](#operator-policy) checks each call. In Compose it serves Streamable HTTP with a bearer token; the
 program uses stdio unless `MCP_TRANSPORT=http`. It uses the wallet already
 defined in the root Compose file. The intended deployment is one trusted local
 operator on the existing Bitcoin testnet3 stack.
@@ -34,14 +35,96 @@ Tool hints have three levels. Read tools are read-only. `create_invoice`,
 `create_offer`, `prepare_batch` and the vault tools that only sign a login to
 the pinned backend are not read-only and not destructive. `pay_invoice` and
 `commit` are destructive. The server instructions ask the client to get
-approval before a destructive call. These are hints, not limits.
+approval before a destructive call. These are hints; the limits are in the
+[operator policy](#operator-policy).
 
 ## Usage
 
 See the [root README](../README.md#phoenixd-mcp) for startup and MCP client
-configuration. Payments spend wallet funds directly. Anyone who has the MCP
-token, or can start a process in the container, has that authority. No tool signs a caller-provided LNURL
+configuration. Anyone who has the MCP token can spend within the policy limits.
+Anyone who can start a process in the container can go around the policy. No tool signs a caller-provided LNURL
 challenge; only the vault asks Phoenixd for signatures.
+
+## Operator policy
+
+The `mcp` image holds `/usr/local/bin/policygate`. The server runs it once for
+each call, and once more for the intent and outcome records. The policy is
+`/etc/firebird/policygate.yaml` (in the repository `policygate.yaml`, mounted
+read-only). The tool table must name exactly the tools that the server
+registers. The file is read on each call, but a single-file mount does not
+follow an editor that replaces the file: recreate `mcp` after an edit.
+
+Spend tools are `pay_invoice` and the fee payment of `commit`. `pay_invoice`
+costs the amount plus the Lightning fee reserve; `commit` costs the batch fee
+plus the reserve, and nothing when the fee is already paid. The wallet daily
+budget counts the Phoenixd history of 24 hours, settled holds that are not in
+the history yet, and open and unknown holds. It survives restarts. The session
+budget is per process and is not a protection: a restart resets it.
+
+### Modes
+
+| `mode` | Effect |
+|---|---|
+| `enforce` (default) | A refused call does not run. |
+| `observe` | The decision is recorded and not applied. Real money moves and limits do not stop it. On a mainnet node it acts as `enforce`. |
+| `paper` | Nothing signs, pays or creates an invoice. An allowed spend returns `paper: no funds moved` and the cost. Paper holds are in a separate file with the same limits; paper daily spend counts paper holds only. |
+
+`mcp.tools.<name>.mode` overrides the mode for one tool.
+
+### Deny codes
+
+A refused call is an MCP error with `{code, matched_by, reason}`.
+
+| Code | Meaning |
+|---|---|
+| `max_payment`, `max_fee`, `max_amount` | Over the limit for one payment, batch fee, or invoice or offer amount. |
+| `amount_required` | The policy requires `amountSat`. |
+| `session_budget`, `daily_budget` | The cost does not fit the remaining budget. |
+| `ask_above` | Over `ask_above_sat` (not set by default). The server cannot ask, so it refuses. |
+| `chain_mismatch` | The invoice is for another chain than the node. |
+| `amount_unknown`, `amount_override` | No known amount, or `amountSat` for an invoice that states one. |
+| `duplicate_hash` | The payment hash already has a payment that is not `failed`. |
+| `snapshot_missing` | A value that a rule needs could not be read (Phoenixd or the holds file). |
+| `invalid_input` | The arguments cannot be judged. |
+| `unknown_tool`, `policy_error` | No rule for the tool, or the policy cannot be used. With `policy_error`, tools of kind `read` still run. |
+| `engine_error` | `policygate` gave no usable answer within 2 s. |
+| `spend_lock` | Another process holds the spend lock, so this one cannot spend (for example stdio beside HTTP). |
+| `mode_changed` | The policy switched to `paper` during the call. |
+| `audit_unavailable` | The intent could not be recorded. |
+
+### Holds
+
+Each spend writes a hold to `/data/policy/holds.json` before it runs. A definite
+failure releases it. An unknown outcome keeps it until Phoenixd reports
+`succeeded` or `failed` for the hash; a payment that Phoenixd does not know
+stays held. Holds are managed by an operator CLI, never by an MCP tool:
+
+```bash
+docker compose run --rm --no-deps mcp node dist/policy/holds-cli.js list
+# release needs the spend lock: stop the service first.
+docker compose stop mcp
+docker compose run --rm --no-deps mcp node dist/policy/holds-cli.js release PAYMENT_HASH
+docker compose up -d mcp
+```
+
+Add `--paper` for the paper holds. Release a hold only after you checked that
+the payment did not and cannot succeed.
+
+### Audit and backtests
+
+Decisions (allowed reads only with `audit_reads`), intents and outcomes go to
+`/data/policy/audit.jsonl` (mode `0600`, no rotation). Arguments are hashed. A
+spend does not run unless its intent is written. `/data/policy/configs/` keeps a
+copy of each policy that made a decision. `docker compose down -v` deletes all
+of it. These commands call no node:
+
+```bash
+docker compose run --rm --no-deps mcp policygate check-config --config /etc/firebird/policygate.yaml
+docker compose run --rm --no-deps mcp policygate report --log /data/policy/audit.jsonl
+docker compose run --rm --no-deps mcp policygate replay --log /data/policy/audit.jsonl
+```
+
+`backtest --log FILE --config FILE` runs the recorded calls under another policy.
 
 ## Verification
 
@@ -52,10 +135,14 @@ npm ci --ignore-scripts
 npm test
 ```
 
-Tests cover MCP initialization, discovery and all 16 wallet tools and all five vault tools against a local
+Tests cover MCP initialization, discovery, the policy guard, all 16 wallet tools and all five vault tools against a local
 Phoenixd HTTP test double, including input validation, payment outcomes,
 authentication, redirect rejection and sensitive output removal. The root CI
 job runs the same build and tests inside the pinned Node image.
+
+The tests in `tests/policy-binary.test.mjs` need a real `policygate`:
+`POLICYGATE_BIN` (path to a binary), or the one in the image, or Go with the
+fork sources in `POLICYGATE_SRC`. Without any of these they are skipped.
 
 See the [live payment E2E profile](../README.md#live-payment-e2e-profile) for
 initialization, funding and tests against two deployed Phoenixd nodes. The
@@ -135,7 +222,8 @@ stdio, keep the same session between prepare and commit. After a restart (or a
 lost stdio session), inspect the audit, `get_outgoing_by_hash` and
 `get_receipts` before preparing a replacement; the old operation may already
 have executed. Raw EVM CALLs can spend the vault's
-assets; there are no asset allowlists, daily budgets or swap price policies.
+assets; the operator policy limits the Lightning fee only. There are no EVM
+asset allowlists, asset budgets or swap price policies.
 
 The [Ethereum vault test profile](../README.md#ethereum-vault-test-profile)
 provides a separate Sepolia account for funding the vault and checking native

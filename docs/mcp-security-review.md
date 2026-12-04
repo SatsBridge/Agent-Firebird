@@ -208,8 +208,8 @@ tests. Firebird keeps its own client rules for all new tools.
 ## Policy engine decisions, 2026-12-03
 
 These decisions apply to the [policy engine plan](policy-engine-plan.md).
-The spending policy is not built yet. Until it is, the first finding of the
-first review (no spending limits, by request) stays true.
+The spending policy was not built at that time; see
+[Spending policy](#spending-policy-2026-12-04).
 
 | ID | Decision | Reason | Effect | Revisit |
 |---|---|---|---|---|
@@ -375,7 +375,7 @@ Not run: live E2E and a live vault flow.
 ## Hardening backlog
 
 Opened 2026-12-03. These items are not done. The [policy engine plan](policy-engine-plan.md)
-covers the spending policy (items M1 to M3). The [Helios verification plan](helios-verification-plan.md)
+covers the spending policy (item M3; M1 and M2 are closed). The [Helios verification plan](helios-verification-plan.md)
 covers item M4 and verified EVM state. The other items are Docker, host and
 general hardening. When you close an item, move it to a dated review section
 with its verification.
@@ -407,7 +407,6 @@ than it should be. **Low** means defense in depth.
 
 | ID | Priority | Finding | Proposed fix |
 |---|---|---|---|
-| M1 | High | The spend tools have no per-payment, session or daily limit, and no duplicate-payment check across sessions. | Stage 1 of the [policy engine plan](policy-engine-plan.md). |
 | M3 | Medium | The vault can move any EVM value to any address. Only the 2-of-2 co-signer and the client prompt stop it. | Stage 2 of the plan: target allowlist, per-asset limits in base units, no raw calldata by default. |
 | M4 | Medium | The MCP does not read the Safe state on chain, so it does not see a change of owners, threshold, modules, guard or fallback handler that was made before the self-call refusal or without this server. | Check 5.1 of the Helios plan reads the Safe state through Helios before each `commit`. |
 
@@ -439,3 +438,60 @@ still be created and decoded, and history still shows earlier on-chain records.
 The test file timeout is now 60 s: the vault tests passed 20 s on a loaded host.
 Verified: unit and MCP tests (250), also in the Docker test step. Not run: live
 E2E.
+
+## Spending policy, 2026-12-04
+
+Stage 1 of the [policy engine plan](policy-engine-plan.md). Each tool call is
+judged by `policygate`, built into the image from a pinned commit of the
+SatsBridge fork. See the [MCP guide](../mcp/README.md#operator-policy).
+
+| Item | State | How |
+|---|---|---|
+| M1 | Closed | Per-payment, session and 24 h wallet limits; `duplicate_hash` against the Phoenixd status and the holds file; one spending process (`flock`). |
+| M2 | Closed | `lnurl_auth` was removed (see above); the policy tool table refuses a tool that it does not name. |
+
+This replaces the statements in earlier sections that the spend tools and the
+MCP token have no limits.
+
+Accepted limits:
+
+- The limits are testnet values (D2).
+- H1 and H3 are open: Docker access or the Phoenixd password goes around the
+  policy.
+- The session budget resets with the process. The wallet daily budget is the
+  protection.
+- The EVM side of a vault batch is not judged; only its Lightning fee (M3).
+- `policy-holds release` takes the spend lock, so it works only while `mcp` is
+  stopped. `list` always works.
+- Paper daily spend counts paper holds of 24 h only, not the Phoenixd history.
+- A `commit` that finds a hold of a direct `pay_invoice` for the same hash does
+  not change it.
+- An intent record is written for `write` tools too; without it they are
+  refused.
+
+
+Verified on 2026-12-04: unit and MCP tests, 309 pass with the real
+`policygate` in the Docker test stage (99.42% lines, 95.91% branches);
+gitleaks on the history. Compose smoke with fresh volumes in a separate
+project: 401 without and with a wrong token; 22 tools; read calls,
+`create_offer`, `create_invoice` with `descriptionHash`; `get_policy` in
+`enforce`; `max_amount` and `max_payment` refusals with an empty
+`list_outgoing`; a second stdio process cannot spend (spend lock);
+`check-config`; audit file mode `0600`; `policy-holds list`; `report`;
+`replay` without mismatches; Helios `1.4.1`; unreachable vault backend fails
+closed; UID 1000, read-only root, no capabilities, exit code 0 on stop.
+
+Live checks on 2026-12-04, against the running `mcp` service with the default
+policy in `enforce`. The payee was the testnet3 wallet of the local lnurl2evm
+stack, because the `phoenixd-peer` volume and secrets no longer exist.
+
+- `pay_invoice` of 10 sat: 4 sat routing fee, `get_outgoing_by_hash`
+  `succeeded`, the payee records 10 sat received. The hold settled at 14 sat
+  and `get_policy` shows it in the spent sums.
+- `pay_invoice` of 101 sat: `max_payment`, `get_outgoing_by_hash` `none`, no
+  new row in `list_outgoing`.
+- `replay` of the audit log: no mismatches.
+
+Not run: receiving a live payment (the payee has no channel and cannot pay),
+the `e2e` runner `mcp/e2e/payments.mjs` with its new steps, and a live vault
+flow.
