@@ -2,19 +2,16 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { encodeFunctionData, keccak256, pad, parseAbi } from "viem";
+import { keccak256, pad } from "viem";
 import { VaultClient } from "../dist/vault/client.js";
 import { PROXY_RUNTIME_HASH } from "../dist/vault/constants.js";
-import { initializer, PINNED, validateSafe } from "../dist/vault/security.js";
+import { PINNED, validateSafe } from "../dist/vault/security.js";
 import { PaymentFailedError } from "../dist/phoenixd/client.js";
-import { backend, calls, ownerAddress, ownerKey, paymentHash, rawSafe, receipt, safeAddress } from "./fixtures/vault.mjs";
+import { backend, calls, factory, ownerAddress, ownerKey, paymentHash, rawSafe, receipt, safeAddress } from "./fixtures/vault.mjs";
 import { eventLog, RUNTIME, SENTINEL } from "./fixtures/chain.mjs";
 
 const OTHER = "0x1111111111111111111111111111111111111111";
 const safe = validateSafe(rawSafe, ownerKey, ownerAddress, safeAddress);
-const factory = { factory: PINNED.safeProxyFactoryAddress, factoryData: encodeFunctionData({
-  abi: parseAbi(["function createProxyWithNonce(address singleton, bytes initializer, uint256 saltNonce)"]),
-  functionName: "createProxyWithNonce", args: [PINNED.safeSingletonAddress, initializer(safe), safe.saltNonce] }) };
 
 async function setup(t, overrides = {}) {
   const server = await backend();
@@ -139,6 +136,46 @@ test("the chain alone sets deployed, and the next batch needs no restart", async
   state.paymentStatus = { status: "none" };
   await client.prepare([{ ...calls[0], value: "1" }]);
   assert.equal(client.session.current.deployed, true);
+});
+
+test("a deployment is prepared only for a Safe without code and is used again while it is open", async t => {
+  const { client, state, prepares, audit } = await setup(t);
+  await assert.rejects(client.prepareDeploy(), /already deployed; nothing was signed or paid/);
+  unsigned(state);
+  const other = await client.prepare([{ ...calls[0], value: "1" }]);
+  await assert.rejects(client.deploy(other.accAbstOpK1, 0), /Not a deployment/);
+  state.chain.code = "0x";
+  state.operationPatch = factory;
+  const [key, same] = await Promise.all([client.prepareDeploy(), client.prepareDeploy()]);
+  assert.equal(same, key);
+  assert.equal(await client.prepareDeploy(), key);
+  assert.equal(prepares(), 3);
+  assert.deepEqual(JSON.parse(new URLSearchParams(state.requests.filter(r => r.url === "/prepare").at(-1).body).get("calls")), calls);
+  // No receipt yet: the fee is paid and the result is pending.
+  assert.equal((await client.deploy(key, 0)).status, "pending");
+  assert.equal(await client.prepareDeploy(), key);
+  state.chain.code = RUNTIME;
+  state.receiptRows = [receipt(state.lastPrepared.userOpHash)];
+  const done = await client.deploy(key, 0);
+  assert.deepEqual([done.status, done.address, done.deployed], ["committed", safeAddress, true]);
+  assert.equal(state.payments, 1);
+  assert.equal((await audit("commit.paid")).length, 1);
+  await assert.rejects(client.deploy(key, 0), /already completed/);
+  state.operationPatch = undefined;
+  await assert.rejects(client.prepareDeploy(), /already deployed/);
+});
+
+test("an unsigned deployment that expired is prepared again", async t => {
+  const { client, state, prepares } = await setup(t);
+  state.chain.code = "0x";
+  state.operationPatch = factory;
+  const realNow = Date.now;
+  const first = await client.prepareDeploy();
+  t.after(() => { Date.now = realNow; });
+  Date.now = () => realNow() + 296_000;
+  state.operationPatch = { ...factory, nonce: "2" };
+  assert.notEqual(await client.prepareDeploy(), first);
+  assert.equal(prepares(), 2);
 });
 
 const HASH = `0x${"aa".repeat(32)}`;

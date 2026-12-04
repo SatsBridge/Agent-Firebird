@@ -2,7 +2,8 @@ import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
 import { bech32 } from "bech32";
 import { zeroAddress } from "viem";
-import { prepareSchema, operationHashes, callDataVariants } from "../../dist/vault/security.js";
+import { encodeFunctionData, parseAbi } from "viem";
+import { callDataVariants, initializer, operationHashes, PINNED, prepareSchema, validateSafe } from "../../dist/vault/security.js";
 import { chainResult, chainState, quoteAnswer } from "./chain.mjs";
 
 export const rawSafe = JSON.parse(await readFile(new URL("./safe.json", import.meta.url)));
@@ -11,6 +12,13 @@ export const ownerAddress = "0x85105A436bc594D9cc87dc6A730593bfDBdDd549";
 export const safeAddress = "0xD77Ae6d44C6f3808D8253cfCA836efBF12743689";
 export const paymentHash = "ab".repeat(32);
 export const sessionK1 = "cd".repeat(32);
+/** The factory fields of an operation that deploys the Safe. */
+export const factory = (() => {
+  const safe = validateSafe(rawSafe, ownerKey, ownerAddress, safeAddress);
+  return { factory: PINNED.safeProxyFactoryAddress, factoryData: encodeFunctionData({
+    abi: parseAbi(["function createProxyWithNonce(address singleton, bytes initializer, uint256 saltNonce)"]),
+    functionName: "createProxyWithNonce", args: [PINNED.safeSingletonAddress, initializer(safe), safe.saltNonce] }) };
+})();
 export const encodeLnurl = raw => bech32.encode("lnurl", bech32.toWords(Buffer.from(raw)), 4096);
 export function feeInvoice(timestamp = Math.floor(Date.now() / 1000), expiry = 300, serial = 0) {
   const toWords = (number, count) => Array.from({ length: count }, (_, i) => Math.floor(number / 32 ** (count - i - 1)) % 32);

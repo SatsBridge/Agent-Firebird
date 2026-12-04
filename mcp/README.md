@@ -1,6 +1,6 @@
 # Phoenixd MCP
 
-This service exposes 16 Phoenixd tools over MCP, five LNURL vault tools that
+This service exposes 16 Phoenixd tools over MCP, seven LNURL vault tools that
 work when a vault is configured, and `get_policy`. An
 [operator policy](#operator-policy) checks each call. In Compose it serves Streamable HTTP with a bearer token; the
 program uses stdio unless `MCP_TRANSPORT=http`. It uses the wallet already
@@ -33,8 +33,8 @@ Other behavior to know:
 
 Tool hints have three levels. Read tools are read-only. `create_invoice`,
 `create_offer`, `prepare_batch`, `prepare_swap` and the vault tools that only sign a login to
-the pinned backend are not read-only and not destructive. `pay_invoice` and
-`commit` are destructive. The server instructions ask the client to get
+the pinned backend are not read-only and not destructive. `pay_invoice`,
+`commit` and `deploy_vault` are destructive. The server instructions ask the client to get
 approval before a destructive call. These are hints (an operator can also make
 the server [ask the user](#approval)); the limits are in the
 [operator policy](#operator-policy).
@@ -55,7 +55,7 @@ read-only). The tool table must name exactly the tools that the server
 registers. The file is read on each call, but a single-file mount does not
 follow an editor that replaces the file: recreate `mcp` after an edit.
 
-Spend tools are `pay_invoice` and the fee payment of `commit`. `pay_invoice`
+Spend tools are `pay_invoice` and the fee payments of `commit` and `deploy_vault`. `pay_invoice`
 costs the amount plus the Lightning fee reserve; `commit` costs the batch fee
 plus the reserve, and nothing when the fee is already paid. The wallet daily
 budget counts the Phoenixd history of 24 hours, settled holds that are not in
@@ -79,7 +79,8 @@ into a wire call before the policy sees it. The section `mcp.evm`:
 
 Every other key is required and an empty list allows nothing. The default lists no
 recipient, so every batch is refused until the operator adds one. A new Safe is
-deployed by a batch too, so it also needs a listed recipient.
+deployed by its first batch, which needs a listed recipient, or alone by
+[`deploy_vault`](#deployment), which needs none.
 
 | Calls | Rule |
 |---|---|
@@ -102,6 +103,30 @@ can stay valid longer. These sums are in `/data/policy/evm-holds.json`
 before the signature. A row is removed early only if no signature was
 requested. A failed payment or a failed signer keeps it. `policy-holds` does
 not list or release these rows.
+
+### Deployment
+
+`deploy_vault {waitMs?}` deploys the Safe and does nothing else, and pays for it
+from Phoenixd. In one call the server:
+
+1. Logs in and prepares an operation with one call
+   `{to: 0x0000…0000, value: "0", data: "0x"}`.
+2. Checks through Helios that the Safe has no code and that the operation
+   carries the factory. A deployed Safe is refused here: nothing is signed or
+   paid.
+3. Asks the policy. The fee, `mcp.tools.deploy_vault.max_fee_sat`, both budgets
+   and `gas_caps` apply. `recipients`, `assets` and the balances do not: nothing
+   moves. Any other operation is refused with `not_a_deployment`.
+4. Lets Phoenixd sign the operation (LNURL-auth) and pay the fee invoice, as
+   `commit` does, and waits up to `waitMs` for the receipt.
+
+The answer is that of `commit`; with `committed` it also has `address` and
+`deployed` read through Helios (`null` if not readable; Helios can lag about a
+minute). An open deployment is used again: after `payment_unknown` or `pending`,
+call `deploy_vault` again to reconcile it; no second fee is paid. One that
+expired before a payment attempt is prepared again. The fee hold has the tool
+`deploy_vault`. The deployment never asks the user and adds nothing to
+`max_daily`.
 
 ### Swaps
 
@@ -203,7 +228,7 @@ A refused call is an MCP error with `{code, matched_by, reason}`.
 
 | Code | Meaning |
 |---|---|
-| `max_payment`, `max_fee`, `max_amount` | Over the limit for one payment, batch fee, or invoice or offer amount. |
+| `max_payment`, `max_fee`, `max_amount` | Over the limit for one payment, batch or deployment fee, or invoice or offer amount. |
 | `amount_required` | The policy requires `amountSat`. |
 | `session_budget`, `daily_budget` | The cost does not fit the remaining budget. |
 | `approval_unavailable` | A rule asks for approval, and the client cannot show the question. |
@@ -216,6 +241,7 @@ A refused call is an MCP error with `{code, matched_by, reason}`.
 | `unknown_tool`, `policy_error` | No rule for the tool, or the policy cannot be used. With `policy_error`, tools of kind `read` still run. |
 | `engine_error` | `policygate` gave no usable answer within 2 s. |
 | `self_call`, `malformed_call`, `method_forbidden` | A call to the Safe itself, a broken ERC-20 call, or `approve` / `transferFrom`. No setting allows them. |
+| `not_a_deployment` | `deploy_vault` holds an operation that does more than deploy the Safe. |
 | `raw_disabled`, `contract_not_allowed` | A raw call while they are off, or to a contract that is not listed. |
 | `recipient_not_allowed`, `asset_not_allowed` | The recipient or the asset is not listed. |
 | `asset_batch_limit`, `asset_daily_budget` | The batch is over `max_batch`, or does not fit what is left of `max_daily`. |
@@ -289,7 +315,7 @@ npm ci --ignore-scripts
 npm test
 ```
 
-Tests cover MCP initialization, discovery, the policy guard, all 16 wallet tools and all six vault tools against a local
+Tests cover MCP initialization, discovery, the policy guard, all 16 wallet tools and all seven vault tools against a local
 Phoenixd HTTP test double, including input validation, payment outcomes,
 authentication, redirect rejection and sensitive output removal. The root CI
 job runs the same build and tests inside the pinned Node image.
