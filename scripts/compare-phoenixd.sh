@@ -22,12 +22,7 @@ COMPARE_DIR=$(mktemp -d)
 export COMPARE_DIR
 compose=(docker compose -f "${compare_dir}/compose.yml")
 
-# shellcheck disable=SC2329 # called by the EXIT trap
-cleanup() {
-  "${compose[@]}" down -v --remove-orphans >/dev/null 2>&1 || true
-  rm -rf -- "${COMPARE_DIR}"
-}
-trap cleanup EXIT
+trap '"${compose[@]}" down -v --remove-orphans >/dev/null 2>&1 || true; rm -rf -- "${COMPARE_DIR}"' EXIT
 
 od -An -tx1 -N32 /dev/urandom | tr -d ' \n' >"${COMPARE_DIR}/password"
 docker run --rm --read-only --network none "${driver_image}" node -e '

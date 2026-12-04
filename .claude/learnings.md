@@ -101,3 +101,6 @@
   Anthropic credential.
 - A direct phoenixd payment that skips the MCP policy (after a policy refusal)
   is blocked by the auto-mode classifier. Ask the user; do not go around it.
+- Local nix shellcheck is newer than the CI runner's (0.10): a function used
+  only by `trap` is SC2329 locally, SC2317 in CI. Use an inline trap string,
+  and lint with `koalaman/shellcheck:v0.10.0` too.
