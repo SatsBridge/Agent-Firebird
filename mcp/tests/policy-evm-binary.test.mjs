@@ -12,7 +12,8 @@ import { binary, skip } from "./fixtures/binary.mjs";
 import { connect } from "./fixtures/mcp.mjs";
 import { connectModern } from "./fixtures/modern.mjs";
 import { policyDir } from "./fixtures/policy.mjs";
-import { backend, paymentHash, receipt } from "./fixtures/vault.mjs";
+import { backend, calls as deployCalls, factory, paymentHash, receipt } from "./fixtures/vault.mjs";
+import { RUNTIME } from "./fixtures/chain.mjs";
 import { PaymentFailedError } from "../dist/phoenixd/client.js";
 
 const TO = "0x1111111111111111111111111111111111111111";
@@ -186,3 +187,34 @@ for (const mode of ["enforce", "observe"]) {
     }
   });
 }
+
+test("deploy_vault deploys under the default policy, which lists no recipient, and replays", { skip }, async t => {
+  const { ok, call, refused, state: server, dir } = await start(t, policy => policy);
+  // The same call through prepare_batch pays an address that is not listed.
+  assert.equal(await refused("prepare_batch", { calls: deployCalls }), "recipient_not_allowed");
+  const deployed = await call("deploy_vault", { waitMs: 0 });
+  assert.equal(deployed.error, true);
+  assert.match(deployed.text, /already deployed/);
+  assert.deepEqual([server.signs, server.payments], [1, 0]);
+  server.chain.code = "0x";
+  server.operationPatch = factory;
+  assert.equal((await ok("deploy_vault", { waitMs: 0 })).status, "pending");
+  assert.deepEqual([server.signs, server.payments], [2, 1]);
+  server.chain.code = RUNTIME;
+  server.receiptRows = [receipt(server.lastPrepared.userOpHash)];
+  const done = await ok("deploy_vault", { waitMs: 0 });
+  assert.deepEqual([done.status, done.deployed, server.payments], ["committed", true, 1]);
+  const policy = await ok("get_policy");
+  assert.deepEqual(policy.evm.spent, {});
+  const log = `${dir}/state/audit.jsonl`;
+  const replay = JSON.parse(execFileSync(binary, ["replay", "--log", log]).toString());
+  assert.deepEqual([replay.mismatches, replay.unverifiable], [[], []]);
+});
+
+test("deploy_vault refuses a fee over its own max_fee_sat before it signs", { skip }, async t => {
+  const { refused, state: server } = await start(t, policy => policy.replace("deploy_vault: {kind: spend, max_fee_sat: 100}", "deploy_vault: {kind: spend, max_fee_sat: 5}"));
+  server.chain.code = "0x";
+  server.operationPatch = factory;
+  assert.equal(await refused("deploy_vault", { waitMs: 0 }), "max_fee");
+  assert.deepEqual([server.signs, server.payments], [1, 0]);
+});

@@ -15,7 +15,11 @@ import { reconcile, restore } from "./restore.js";
 import { dailySpend, heldSpend, history, normalizeInvoice } from "./snapshot.js";
 
 export type Kind = "read" | "write" | "spend";
-export type GuardedCall = { tool: string; kind: Kind; args: Record<string, unknown>; tools: string[]; approval?: Approval };
+export type GuardedCall = {
+  tool: string; kind: Kind; args: Record<string, unknown>; tools: string[]; approval?: Approval;
+  /** The accAbstOpK1 of the batch that commit or deploy_vault signs and pays. Set by the guard. */
+  batch?: string;
+};
 export type Context = {
   /** The arguments as judged. */
   args: Record<string, unknown>;
@@ -24,6 +28,8 @@ export type Context = {
   authorize: () => Promise<void>;
   /** The swap of prepare_swap, as judged. */
   plan?: SwapPlan | undefined;
+  /** The batch of commit or deploy_vault, as judged. */
+  batch?: string | undefined;
 };
 export type PaperResult = { paper: true; decision: "allow" | "ask"; cost_sat: number; would_call: string };
 
@@ -40,7 +46,7 @@ export class PolicyDenied extends Error {
 }
 const denied = (d: Decision) => new PolicyDenied(d.code, d.matched_by, d.reason);
 
-const PAPER_CALLS: Record<string, string> = { pay_invoice: "payinvoice", commit: "lnurlauth, payinvoice" };
+const PAPER_CALLS: Record<string, string> = { pay_invoice: "payinvoice", commit: "lnurlauth, payinvoice", deploy_vault: "lnurlauth, payinvoice" };
 
 type Spend = { paymentHash?: string; operation?: string; invoice?: { chain: string; amount_msat: number | null; payment_hash: string } };
 type Outcome = { status: string; sat?: number | undefined; paymentId?: string; ledger: "settle" | "release" | "keep" };
@@ -104,14 +110,16 @@ export class PolicyGuard implements Guard {
     return result;
   }
 
-  async run(call: GuardedCall, work: (context: Context) => Promise<unknown>): Promise<unknown> {
-    const args = typeof call.args.invoice === "string" && call.tool === "pay_invoice"
-      ? { ...call.args, invoice: normalizeInvoice(call.args.invoice) } : call.args;
-    if (call.kind === "read") {
-      const decision = await this.decide(call, args, {});
+  async run(request: GuardedCall, work: (context: Context) => Promise<unknown>): Promise<unknown> {
+    const args = typeof request.args.invoice === "string" && request.tool === "pay_invoice"
+      ? { ...request.args, invoice: normalizeInvoice(request.args.invoice) } : request.args;
+    if (request.kind === "read") {
+      const decision = await this.decide(request, args, {});
       if (decision.decision !== "allow" && decision.mode !== "observe") throw denied(decision);
       return work({ args, decisionId: decision.decision_id, authorize: async () => {} });
     }
+    const batch = await this.batchOf(request);
+    const call: GuardedCall = batch ? { ...request, batch } : request;
     const approved = call.approval?.answer ? await this.agreed(call.tool, call.approval.answer) : undefined;
     // Read outside the queue: Helios may be slow, and nothing is reserved against a balance.
     const plan = call.tool === "prepare_swap" ? await this.planSwap(args) : undefined;
@@ -127,7 +135,7 @@ export class PolicyGuard implements Guard {
     };
     let result: unknown, failure: { error: unknown } | undefined;
     try {
-      result = await work({ args, decisionId: decision.decision_id, authorize, plan });
+      result = await work({ args, decisionId: decision.decision_id, authorize, plan, batch: call.batch });
     } catch (error) {
       failure = { error };
     }
@@ -141,6 +149,15 @@ export class PolicyGuard implements Guard {
     });
     if (failure) throw failure.error;
     return result;
+  }
+
+  // A deployment is prepared before it is judged: the policy needs its fee and gas.
+  private async batchOf({ tool, args }: GuardedCall): Promise<string | undefined> {
+    if (tool === "commit") return String(args.accAbstOpK1);
+    if (tool !== "deploy_vault") return undefined;
+    if (!this.options.vault) throw new VaultError(NOT_CONFIGURED);
+    if (!this.lock?.held()) throw new PolicyDenied("spend_lock", "", "another process holds the spend lock, so this one cannot spend");
+    return this.options.vault.prepareDeploy();
   }
 
   private async decide(call: GuardedCall, args: unknown, state: object): Promise<Decision> {
@@ -293,7 +310,7 @@ export class PolicyGuard implements Guard {
     if (!operation || !running || --running.calls) return;
     this.signing.delete(operation);
     let batch: { signed: boolean } | undefined;
-    try { batch = this.options.vault?.peek(String(call.args.accAbstOpK1)); } catch { /* Gone: assume that it was signed. */ }
+    try { batch = call.batch ? this.options.vault?.peek(call.batch) : undefined; } catch { /* Gone: assume that it was signed. */ }
     if (batch && !batch.signed) await this.evm.restore(operation, running.before);
   }
 
@@ -311,8 +328,8 @@ export class PolicyGuard implements Guard {
   private async read(call: GuardedCall, args: Record<string, unknown>, mode: Mode): Promise<{ state: Record<string, unknown>; spend: Spend }> {
     const { phoenixd, vault } = this.options;
     const ledger = mode === "paper" ? this.paper : this.ledger;
-    if (call.tool === "commit" && !vault) throw new VaultError(NOT_CONFIGURED);
-    const batch = call.tool === "commit" ? vault!.peek(String(args.accAbstOpK1)) : undefined;
+    if (call.batch && !vault) throw new VaultError(NOT_CONFIGURED);
+    const batch = call.batch ? vault!.peek(call.batch) : undefined;
     await reconcile(this.ledger, phoenixd, hash => this.active.has(hash)).catch(() => {});
     const state: Record<string, unknown> = await this.nodeChain();
     const spend: Spend = {};
@@ -349,13 +366,13 @@ export class PolicyGuard implements Guard {
 
   private outcome(call: GuardedCall, spend: Spend, result: unknown, failure: { error: unknown } | undefined): Outcome {
     if (call.kind !== "spend") return { status: failure ? "failed" : "succeeded", ledger: "keep" };
-    if (call.tool === "commit") {
+    if (call.batch) {
       const status = (result as { status?: unknown } | undefined)?.status;
       if (status === "payment_failed") return { status, ledger: "release" };
       if (status === "committed" || status === "pending") return { status, ledger: "settle" };
       if (!failure) return { status: "payment_unknown", ledger: "keep" };
       let batch: { paid: boolean; attempted: boolean } | undefined;
-      try { batch = this.options.vault?.peek(String(call.args.accAbstOpK1)); } catch { /* Gone: nothing is known. */ }
+      try { batch = this.options.vault?.peek(call.batch); } catch { /* Gone: nothing is known. */ }
       if (batch?.paid) return { status: "succeeded", ledger: "settle" };
       return batch && !batch.attempted ? { status: "failed", ledger: "release" } : { status: "unknown", ledger: "keep" };
     }

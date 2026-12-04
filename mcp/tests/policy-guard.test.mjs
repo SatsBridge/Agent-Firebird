@@ -169,6 +169,36 @@ test("commit holds by the fee hash: unknown keeps, a repeat does not count it, f
   assert.equal((await holds()).length, 1);
 });
 
+test("deploy_vault prepares before it is judged, holds by the fee hash and hands the batch to the work", async t => {
+  const vault = { ...fakeVault(), prepared: 0, prepareDeploy: async () => { vault.prepared++; return HASH; } };
+  const { engine, guard, holds } = await setup(t, { vault });
+  const deploy = { tool: "deploy_vault", kind: "spend", args: { waitMs: 0 }, tools: TOOLS };
+  let handed;
+  await guard.run(deploy, async ({ batch }) => { handed = batch; vault.batch.attempted = vault.batch.paid = true; return { status: "committed" }; });
+  assert.deepEqual([vault.prepared, handed], [1, HASH]);
+  const { snapshot, args } = engine.calls[0];
+  assert.deepEqual(args, { waitMs: 0 });
+  assert.deepEqual(snapshot.batch, { fee_paid: false });
+  assert.deepEqual(snapshot.invoice, { chain: "testnet3", amount_msat: 10000, payment_hash: HASH });
+  assert.equal(snapshot.evm.operation, vault.batch.userOpHash);
+  assert.deepEqual((await holds()).map(h => [h.tool, h.status, h.sat]), [["deploy_vault", "settled", 16]]);
+  engine.answer = { ...engine.answer, decision: "deny", code: "max_fee" };
+  await assert.rejects(guard.run(deploy, async () => assert.fail("ran")), { code: "max_fee" });
+});
+
+test("deploy_vault needs a vault and the spend lock before anything is prepared", async t => {
+  const { guard } = await setup(t);
+  const deploy = { tool: "deploy_vault", kind: "spend", args: {}, tools: TOOLS };
+  await assert.rejects(guard.run(deploy, async () => assert.fail("ran")), /not configured/);
+  guard.close();
+  const vault = { prepareDeploy: async () => assert.fail("prepared") };
+  const paths = await policyDir(t);
+  const other = await createGuard({ engine: fakeEngine(), phoenixd: fakePhoenixd(), vault, config: paths.config, stateDir: paths.state });
+  const third = await createGuard({ engine: fakeEngine(), phoenixd: fakePhoenixd(), vault, config: paths.config, stateDir: paths.state });
+  t.after(() => { other.close(); third.close(); });
+  await assert.rejects(third.run(deploy, async () => assert.fail("ran")), { code: "spend_lock" });
+});
+
 test("commit that throws releases only if no payment was requested", async t => {
   const vault = fakeVault();
   const { guard, holds } = await setup(t, { vault });

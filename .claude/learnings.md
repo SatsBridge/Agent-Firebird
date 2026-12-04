@@ -114,3 +114,17 @@
   "Dynamic Client Registration rejected", not the helper's message.
 - Local hadolint v2.12.0 gives DL3006 on `FROM ${ARG}`; v2.14+ (CI: v2.15.1)
   does not. Use `ghcr.io/hadolint/hadolint:v2.14.0` or newer.
+
+## 2026-12-04 — deploy_vault (prepare, judge, sign and pay in one call)
+- A new spend tool needs a policygate fork change: `requiredKinds` refuses an
+  unknown tool of kind `spend`. Change fork + bump `POLICYGATE_COMMIT` + the
+  tool table in one release, or the old binary rejects the new policy file
+  (`policy_error` stops every non-read tool).
+- A spend whose fee is known only after prepare: prepare in the guard before
+  `admit` (like `planSwap`), hand the key to the work as `context.batch`, and
+  reuse the open operation so a retry or approval does not prepare twice.
+- Fork tests run in the pinned `golang:1.26-alpine` image; it needs
+  `apk add git` for `internal/gitpush`. Build `policygate` there and run the
+  MCP binary tests with `POLICYGATE_BIN`.
+- Local `mcp/node_modules` can lag the lockfile: run `npm ci --ignore-scripts`
+  when `tsc` cannot find `yaml` or `@modelcontextprotocol/node`.

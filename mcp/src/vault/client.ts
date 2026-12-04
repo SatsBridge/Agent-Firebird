@@ -49,6 +49,9 @@ const DROPPED = "Operation expired unpaid and the backend has dropped it; it is 
 const UNPAID_LIFETIME_MS = 35 * 60_000;
 const NOT_SYNCED = "Helios and the vault backend disagree on whether the Safe is deployed (deployment_mismatch); retry in about one minute.";
 const STALE_BATCH = "The Safe is deployed now, so this batch is stale (deployment_mismatch); prepare a new batch.";
+const ALREADY_DEPLOYED = "The Safe is already deployed; nothing was signed or paid.";
+/** The only call of a deployment: it moves nothing, and the operation carries the factory. */
+export const DEPLOY_CALL: WireCall = { to: "0x0000000000000000000000000000000000000000", value: "0", data: "0x" };
 // An operation carries factory data exactly while the Safe has no code, give or take Helios lag.
 function requireDeployment({ deployed }: SafeCheck, factory: boolean, behind: string): void {
   if (!deployed && !factory) throw new VaultError(NOT_SYNCED);
@@ -109,6 +112,8 @@ export class VaultClient {
   private readonly batches = new Map<string, Batch>();
   private readonly completed = new Set<string>();
   private readonly dropped = new Set<string>();
+  private deployKey: string | undefined;
+  private deploying: Promise<string> | undefined;
   constructor(private readonly phoenixd: PhoenixdClient, private readonly options: VaultOptions) {
     serviceUrl(options.base);
     serviceUrl(options.rpc);
@@ -273,6 +278,36 @@ export class VaultClient {
     return { accAbstOpK1: key, userOpHash: response.userOpHash, address: session.address, calls: checked,
       feeSat: batch.feeSat, expiresAt: new Date(expiresAt).toISOString(),
       next: "Call commit with accAbstOpK1 to sign and pay. Routing fees are additional; an EVM revert still spends the fee." };
+  }
+  /**
+   * The operation of deploy_vault. An open one is used again, so that a retry
+   * after an unknown outcome reconciles it and prepares no second deployment.
+   * Concurrent calls share one prepare.
+   */
+  prepareDeploy(): Promise<string> {
+    this.deploying ??= this.openDeploy().finally(() => { this.deploying = undefined; });
+    return this.deploying;
+  }
+  private async openDeploy(): Promise<string> {
+    const open = this.deployKey ? this.batches.get(this.deployKey) : undefined;
+    if (open && (open.paid || open.attempted || open.inFlight || Date.now() < open.expiresAt)) return this.deployKey!;
+    const { accAbstOpK1: key } = await this.prepare([DEPLOY_CALL]);
+    // prepare checked the factory against the code on chain.
+    if (!this.batches.get(key)!.response.userOp.factory) {
+      this.batches.delete(key);
+      throw new VaultError(ALREADY_DEPLOYED);
+    }
+    this.deployKey = key;
+    return key;
+  }
+  async deploy(k1: string, waitMs = 30_000, gate: CommitGate = {}): Promise<unknown> {
+    const { batch } = this.find(k1);
+    if (!same(k1, this.deployKey ?? "")) throw new VaultError("Not a deployment.");
+    const result = await this.commit(k1, waitMs, gate) as { status?: string };
+    if (result.status !== "committed") return result;
+    // Helios can lag the receipt by about a minute.
+    const check = await this.readSafe(batch.session).catch(() => undefined);
+    return { ...result, address: batch.session.address, deployed: check?.deployed ?? null };
   }
   async receipts() {
     const { address: safe } = await this.session.login();

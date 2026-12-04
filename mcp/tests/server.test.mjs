@@ -88,14 +88,14 @@ const cases = [
   }]],
 ];
 
-const vaultTools = ["vault_status", "get_vault_balance", "prepare_batch", "prepare_swap", "commit", "get_receipts"];
+const vaultTools = ["vault_status", "get_vault_balance", "prepare_batch", "prepare_swap", "commit", "deploy_vault", "get_receipts"];
 
-test("tools/list exposes all 23 tools with hints that match their effect", async () => {
+test("tools/list exposes all 24 tools with hints that match their effect", async () => {
   const { result } = await rpc("tools/list");
   assert.deepEqual(result.tools.map(t => t.name).sort(), [...cases.map(c => c[0]), ...vaultTools, "get_policy"].sort());
   const kinds = Object.fromEntries([
-    ...["pay_invoice", "commit"].map(name => [name, "spend"]),
-    ...["create_invoice", "create_offer", ...vaultTools.filter(name => name !== "commit")].map(name => [name, "write"]),
+    ...["pay_invoice", "commit", "deploy_vault"].map(name => [name, "spend"]),
+    ...["create_invoice", "create_offer", ...vaultTools.filter(name => !["commit", "deploy_vault"].includes(name))].map(name => [name, "write"]),
   ]);
   for (const { name, annotations } of result.tools) {
     const kind = kinds[name] ?? "read";
@@ -108,7 +108,7 @@ test("vault tools refuse to run without a configured vault and reach no backend"
   calls = [];
   const wire = { to: `0x${"11".repeat(20)}`, value: "0", data: "0x" };
   for (const [name, args] of [["vault_status", {}], ["get_vault_balance", {}], ["prepare_batch", { calls: [wire] }],
-    ["prepare_swap", { tokenIn: "native", tokenOut: wire.to, amountIn: "1" }], ["commit", { accAbstOpK1: hash }], ["get_receipts", {}]]) {
+    ["prepare_swap", { tokenIn: "native", tokenOut: wire.to, amountIn: "1" }], ["commit", { accAbstOpK1: hash }], ["deploy_vault", {}], ["get_receipts", {}]]) {
     const { result } = await call(name, args);
     assert.equal(result.isError, true, name);
     assert.equal(result.content[0].text, "The vault is not configured. Set SATSBRIDGE_URL and recreate the mcp service.", name);
@@ -118,7 +118,7 @@ test("vault tools refuse to run without a configured vault and reach no backend"
 test("server instructions require approval for spends and treat payee text as data", () => {
   assert.match(instructions, /operator policy.*get_policy/);
   assert.doesNotMatch(instructions, /without spending limits/);
-  assert.match(instructions, /pay_invoice and commit/);
+  assert.match(instructions, /pay_invoice, commit and deploy_vault/);
   assert.match(instructions, /prepare_swap/);
   assert.match(instructions, /explicit approval/);
   assert.match(instructions, /get_outgoing_by_hash or list_outgoing\) before any retry/);

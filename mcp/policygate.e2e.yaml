@@ -51,6 +51,7 @@ mcp:
   tools:
     pay_invoice: {kind: spend}
     commit: {kind: spend, max_fee_sat: 100}
+    deploy_vault: {kind: spend, max_fee_sat: 100}
     create_invoice: {kind: write, max_amount_sat: 5000, require_amount: true}
     create_offer: {kind: write, max_amount_sat: 5000}
     prepare_batch: {kind: write}
