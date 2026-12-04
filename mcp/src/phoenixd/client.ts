@@ -219,12 +219,6 @@ export type OutgoingRecord =
       readonly completedAt: number | undefined;
     };
 
-/** An on-chain transaction that phoenixd published. */
-export type OnChainResult =
-  | { readonly status: "published"; readonly txId: string }
-  /** `bump_fee` only: nothing to bump. */
-  | { readonly status: "not_needed"; readonly reason: string };
-
 /**
  * What phoenixd's own database says about paying one payment hash. It keeps
  * the best attempt: Succeeded over Pending over Failed.
@@ -315,17 +309,6 @@ export class InputError extends Error {
   }
 }
 
-/** phoenixd refused an on-chain transaction. Nothing was published. */
-export class OnChainRefusedError extends Error {
-  readonly reason: string;
-
-  constructor(reason: string) {
-    super(`phoenixd refused the on-chain transaction: ${reason}`);
-    this.name = "OnChainRefusedError";
-    this.reason = reason;
-  }
-}
-
 /** A payment phoenixd accepted but the network refused. */
 export class PaymentFailedError extends Error {
   readonly paymentHash: string | null;
@@ -358,15 +341,8 @@ export class PaymentUnknownError extends Error {
 }
 
 const MAX_DESCRIPTION = 128;
-const TX_ID = /^[0-9a-f]{64}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-/** phoenixd's refusal text, as one bounded line. */
-const reasonText = (text: string): string =>
-  text.replace(/[\p{Cc}\p{Cf}]/gu, " ").replace(/\s+/g, " ").trim().slice(0, 200) || "no reason given";
-
 const RECONCILE_BY_HASH = "Check get_outgoing_by_hash before taking further action.";
-const RECONCILE_BY_LIST = "The payment hash is not known before payment. Check list_outgoing with includeUnsuccessful before taking further action.";
-const RECONCILE_ON_CHAIN = "Check list_outgoing with includeUnsuccessful for a new splice_out or splice_cpfp row before taking further action.";
 
 /** Default ceiling for any phoenixd call. */
 const DEFAULT_TIMEOUT_MS = 30_000;
@@ -575,82 +551,16 @@ export class PhoenixdClient {
       form.set("amountSat", amountSat.toString());
     }
 
-    return await this.pay("payinvoice", form, RECONCILE_BY_HASH);
+    return await this.pay("payinvoice", form);
   }
 
-  /**
-   * Pays a BOLT12 offer. phoenixd fetches the invoice from the offer's node
-   * first, so the payment hash is not known before the call. Same outcomes as
-   * {@link payInvoice}.
-   */
-  async payOffer(offer: string, amountSat?: number, message?: string): Promise<PaymentSent> {
-    const form = new URLSearchParams({ offer });
-
-    if (amountSat !== undefined) {
-      form.set("amountSat", amountSat.toString());
-    }
-
-    if (message !== undefined) {
-      form.set("message", message);
-    }
-
-    return await this.pay("payoffer", form, RECONCILE_BY_LIST);
-  }
-
-  /**
-   * Pays a Lightning address (`user@domain`, optional `₿` prefix). phoenixd
-   * resolves it through BIP-353 DNS or LNURL-pay over HTTPS to the domain, then
-   * pays. A resolution error is an HTTP error and is therefore also "unknown".
-   */
-  async payLightningAddress(address: string, amountSat: number, message?: string): Promise<PaymentSent> {
-    const form = new URLSearchParams({ address, amountSat: amountSat.toString() });
-
-    if (message !== undefined) {
-      form.set("message", message);
-    }
-
-    return await this.pay("paylnaddress", form, RECONCILE_BY_LIST);
-  }
-
-  /**
-   * Sends on-chain funds out of the channel (splice-out). phoenixd answers
-   * plain text with HTTP 200: a transaction ID when the splice was published,
-   * a reason otherwise.
-   */
-  async sendToAddress(address: string, amountSat: number, feerateSatByte: number): Promise<OnChainResult> {
-    const text = await this.onChain("sendtoaddress", new URLSearchParams({
-      address, amountSat: amountSat.toString(), feerateSatByte: feerateSatByte.toString(),
-    }));
-
-    if (TX_ID.test(text)) {
-      return { status: "published", txId: text };
-    }
-
-    throw new OnChainRefusedError(reasonText(text));
-  }
-
-  /** Raises the fee rate of unconfirmed channel transactions with CPFP. */
-  async bumpFee(feerateSatByte: number): Promise<OnChainResult> {
-    const text = await this.onChain("bumpfee", new URLSearchParams({ feerateSatByte: feerateSatByte.toString() }));
-
-    if (TX_ID.test(text)) {
-      return { status: "published", txId: text };
-    }
-
-    if (text === "either the tx is already confirmed or has a higher feerate") {
-      return { reason: text, status: "not_needed" };
-    }
-
-    throw new OnChainRefusedError(reasonText(text));
-  }
-
-  private async pay(path: string, form: URLSearchParams, reconcile: string): Promise<PaymentSent> {
+  private async pay(path: string, form: URLSearchParams): Promise<PaymentSent> {
     let body: unknown;
 
     try {
       body = await this.post(path, form, this.timeouts.payMs);
     } catch (error) {
-      throw new PaymentUnknownError(errorText(error), { cause: error, reconcile });
+      throw new PaymentUnknownError(errorText(error), { cause: error });
     }
 
     const sent = paymentSentSchema.safeParse(body);
@@ -670,16 +580,7 @@ export class PhoenixdClient {
 
     throw new PaymentUnknownError(
       `unrecognised response ${asText(body).slice(0, 200)}`,
-      { reconcile },
     );
-  }
-
-  private async onChain(path: string, form: URLSearchParams): Promise<string> {
-    try {
-      return (await this.post(path, form, this.timeouts.payMs, true) as string).trim();
-    } catch (error) {
-      throw new PaymentUnknownError(errorText(error), { cause: error, reconcile: RECONCILE_ON_CHAIN });
-    }
   }
 
   /**

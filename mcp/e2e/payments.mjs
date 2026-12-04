@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
-import { setTimeout as delay } from "node:timers/promises";
 import { PhoenixdClient } from "../dist/phoenixd/client.js";
 import { incoming } from "./receipt.mjs";
 
@@ -60,20 +59,6 @@ async function tool(name, args = {}) {
 
 const mainPassword = readFileSync("/run/secrets/phoenixd_password", "utf8").trim();
 
-async function onChainRow(from, subType, txId) {
-  // phoenixd records the on-chain payment when it publishes the transaction.
-  for (let attempt = 0; attempt < 30; attempt++) {
-    const rows = await tool("list_outgoing", { from, limit: 100, includeUnsuccessful: true });
-    const row = rows.find(row => row.txId === txId);
-    if (row) {
-      assert.equal(row.subType, subType);
-      return row;
-    }
-    await delay(2000);
-  }
-  assert.fail(`No ${subType} row for txId ${txId}`);
-}
-
 try {
   assert.ok(process.argv.length === 2 || (process.argv.length === 3 && process.argv[2] === "--init"),
     "Usage: node e2e/payments.mjs [--init]");
@@ -86,7 +71,7 @@ try {
   child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
   const tools = await rpc("tools/list");
   for (const name of ["create_invoice", "decode_invoice", "pay_invoice", "get_outgoing_by_hash", "get_incoming_by_hash",
-    "decode_offer", "create_offer", "pay_offer", "pay_lightning_address", "get_outgoing_by_id", "list_incoming", "pay_on_chain", "bump_fee"]) {
+    "decode_offer", "create_offer", "get_outgoing_by_id", "list_incoming"]) {
     assert.ok(tools.tools.some(tool => tool.name === name), `Missing tool ${name}`);
   }
 
@@ -150,41 +135,12 @@ try {
     assert.ok(!JSON.stringify(received).includes("preimage"));
     console.log("PASS peer -> main settled on both wallets");
 
-    // BOLT12: the hash is known only after payment, so print what to reconcile.
-    const peerOffer = await peer.getOffer();
-    const decodedOffer = await tool("decode_offer", { offer: peerOffer });
-    assert.equal(decodedOffer.chain, "testnet3");
-    assert.ok(!("path" in decodedOffer));
-    console.log("Paying main -> peer BOLT12 offer. On an unknown outcome, check list_outgoing before a retry.");
-    const offerPaid = await tool("pay_offer", { offer: peerOffer, amountSat, message: "Firebird E2E offer" });
-    assert.equal(offerPaid.recipientAmountSat, amountSat);
-    assert.ok(!("paymentPreimage" in offerPaid));
-    const byId = await tool("get_outgoing_by_id", { paymentId: offerPaid.paymentId });
-    assert.equal(byId.status, "succeeded");
-    assert.equal(byId.paymentHash, offerPaid.paymentHash);
-    assert.equal(byId.sentSat, amountSat + byId.feeSat);
-    await incoming(peerUrl, peerPassword, offerPaid.paymentHash, amountSat);
-    console.log(`PASS main -> peer offer settled, paymentHash=${offerPaid.paymentHash}`);
-
     const mainOffer = (await tool("create_offer", { amountSat, description: "Firebird E2E offer to main" })).offer;
     const mainOfferDecoded = await tool("decode_offer", { offer: mainOffer });
+    assert.equal(mainOfferDecoded.chain, "testnet3");
     assert.equal(mainOfferDecoded.amount, amountSat * 1000);
     assert.equal(mainOfferDecoded.description, "Firebird E2E offer to main");
-    console.log("Paying peer -> main BOLT12 offer.");
-    const offerReturned = await peer.payOffer(mainOffer);
-    assert.equal(offerReturned.recipientAmountSat, amountSat);
-    await incoming("http://phoenixd:9740", mainPassword, offerReturned.paymentHash, amountSat);
-    const offerReceived = await tool("get_incoming_by_hash", { paymentHash: offerReturned.paymentHash });
-    assert.equal(offerReceived.status, "paid");
-    console.log(`PASS peer -> main offer settled, paymentHash=${offerReturned.paymentHash}`);
-
-    const peerAddress = await peer.getLnAddress();
-    assert.ok(peerAddress, "The peer has no Lightning address yet");
-    console.log(`Paying main -> ${peerAddress}. On an unknown outcome, check list_outgoing before a retry.`);
-    const addressPaid = await tool("pay_lightning_address", { address: peerAddress, amountSat, message: "Firebird E2E address" });
-    assert.equal(addressPaid.recipientAmountSat, amountSat);
-    await incoming(peerUrl, peerPassword, addressPaid.paymentHash, amountSat);
-    console.log(`PASS main -> peer Lightning address settled, paymentHash=${addressPaid.paymentHash}`);
+    console.log("PASS own offer created and decoded");
 
     // descriptionHash invoice with an external ID, found unpaid and then paid through list_incoming.
     const externalId = `firebird-e2e-${Date.now()}`;
@@ -202,34 +158,6 @@ try {
     assert.ok(!/preimage|lntb/.test(JSON.stringify(settled)));
     console.log("PASS descriptionHash invoice found by externalId, unpaid then paid");
 
-    // Opt-in: a splice-out costs a real mining fee and leaves an unconfirmed transaction.
-    const onChainSat = Number(process.env.E2E_ONCHAIN_SAT ?? 0);
-    if (onChainSat > 0) {
-      const feerateSatByte = Number(process.env.E2E_FEERATE ?? 2);
-      assert.ok(Number.isSafeInteger(onChainSat) && Number.isSafeInteger(feerateSatByte), "E2E_ONCHAIN_SAT and E2E_FEERATE must be integers");
-      const since = Date.now() - 60_000;
-      console.log(`Sending ${onChainSat} sat on-chain to the peer swap-in address ${peerAddressInfo.address}. On an unknown outcome, check list_outgoing for splice_out before a retry.`);
-      const sentOnChain = await tool("pay_on_chain", { address: peerAddressInfo.address, amountSat: onChainSat, feerateSatByte });
-      assert.equal(sentOnChain.status, "published");
-      console.log(`Splice-out txId=${sentOnChain.txId}`);
-      const row = await onChainRow(since, "splice_out", sentOnChain.txId);
-      const record = await tool("get_outgoing_by_id", { paymentId: row.paymentId });
-      assert.equal(record.status, "succeeded");
-      assert.equal(record.txId, sentOnChain.txId);
-      assert.ok(record.sentSat >= onChainSat);
-      console.log(`PASS pay_on_chain published, paymentId=${row.paymentId}, sentSat=${record.sentSat}, miningFeeSat=${record.feeSat}`);
-
-      const bumped = await tool("bump_fee", { feerateSatByte: feerateSatByte + 3 });
-      if (bumped.status === "published") {
-        const cpfp = await onChainRow(since, "splice_cpfp", bumped.txId);
-        console.log(`PASS bump_fee published CPFP txId=${bumped.txId}, paymentId=${cpfp.paymentId}`);
-      } else {
-        assert.equal(bumped.status, "not_needed");
-        console.log(`PASS bump_fee: ${bumped.reason}`);
-      }
-    } else {
-      console.log("SKIP on-chain: set E2E_ONCHAIN_SAT to test pay_on_chain and bump_fee.");
-    }
   }
 } catch (error) {
   // Client errors may contain raw upstream responses and payment preimages.

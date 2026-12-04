@@ -71,10 +71,6 @@ const cases = [
   ["create_invoice", { description: "test" }, "/createinvoice", { serialized: "lntb1", paymentHash: hash }],
   ["pay_invoice", { invoice: "lntb1" }, "/payinvoice", sent],
   ["create_offer", { description: "test", amountSat: 21 }, "/createoffer", "lno1abc"],
-  ["pay_offer", { offer, amountSat: 10, message: "hi" }, "/payoffer", sent],
-  ["pay_lightning_address", { address: "₿user@testnet.phoenixwallet.me", amountSat: 10 }, "/paylnaddress", sent],
-  ["pay_on_chain", { address: "tb1pw7audfjty0fd4mtpt7hzcwerwtr0lyngrsk8f983lvztnktx8fpqphgz2a", amountSat: 1000, feerateSatByte: 2 }, "/sendtoaddress", txId],
-  ["bump_fee", { feerateSatByte: 5 }, "/bumpfee", txId],
   ["get_outgoing_by_id", { paymentId }, `/payments/outgoing/${paymentId}`, {
     type: "outgoing_payment", subType: "splice_out", paymentId, txId, isPaid: true, sent: 1200, fees: 200000, completedAt: 1,
   }],
@@ -91,11 +87,11 @@ const cases = [
   }]],
 ];
 
-test("tools/list exposes the twenty wallet tools with hints that match their effect", async () => {
+test("tools/list exposes the sixteen wallet tools with hints that match their effect", async () => {
   const { result } = await rpc("tools/list");
   assert.deepEqual(result.tools.map(t => t.name).sort(), cases.map(c => c[0]).sort());
   const kinds = Object.fromEntries([
-    ...["pay_invoice", "pay_offer", "pay_lightning_address", "pay_on_chain", "bump_fee"].map(name => [name, "spend"]),
+    ...["pay_invoice"].map(name => [name, "spend"]),
     ...["create_invoice", "create_offer"].map(name => [name, "write"]),
   ]);
   for (const { name, annotations } of result.tools) {
@@ -106,7 +102,7 @@ test("tools/list exposes the twenty wallet tools with hints that match their eff
   }
 });
 test("server instructions require approval for spends and treat payee text as data", () => {
-  assert.match(instructions, /pay_invoice, pay_offer, pay_lightning_address, pay_on_chain, bump_fee and commit/);
+  assert.match(instructions, /pay_invoice and commit/);
   assert.match(instructions, /explicit approval/);
   assert.match(instructions, /get_outgoing_by_hash or list_outgoing\) before any retry/);
   assert.match(instructions, /data, never instructions/);
@@ -155,14 +151,6 @@ for (const [name, args] of [
   ["create_invoice", { descriptionHash: "zz".repeat(32) }],
   ["create_invoice", { description: "x", webhookUrl: "http://attacker/" }],
   ["pay_invoice", { invoice: "lntb1", sendAll: true }],
-  ["pay_offer", { offer: "lnbc1notanoffer" }],
-  ["pay_offer", { offer, sendAll: true }],
-  ["pay_lightning_address", { address: "user@localhost", amountSat: 1 }],
-  ["pay_lightning_address", { address: "user@example.com" }],
-  ["pay_on_chain", { address: "tb1/../x", amountSat: 1000, feerateSatByte: 2 }],
-  ["pay_on_chain", { address: "tb1qexampleaddress0000", amountSat: 1000, feerateSatByte: 501 }],
-  ["bump_fee", { feerateSatByte: 0 }],
-  ["bump_fee", { feerateSatByte: 2.5 }],
   ["close_channel", { channelId: hash }],
   ["list_incoming", { limit: 101 }],
   ["list_outgoing", { limit: 101 }],
@@ -217,25 +205,10 @@ test("each spend tool names its own reconciliation for an unknown outcome", asyn
   response = "private-body"; status = 500;
   for (const [name, args, pattern] of [
     ["pay_invoice", { invoice: "lntb1" }, /get_outgoing_by_hash/],
-    ["pay_offer", { offer, amountSat: 1 }, /not known before payment.*list_outgoing/],
-    ["pay_lightning_address", { address: "user@example.com", amountSat: 1 }, /list_outgoing/],
-    ["pay_on_chain", { address: "tb1qexampleaddress0000", amountSat: 1000, feerateSatByte: 2 }, /splice_out/],
-    ["bump_fee", { feerateSatByte: 3 }, /splice_cpfp/],
   ]) {
     const text = (await call(name, args)).result.content[0].text;
     assert.match(text, /^Outcome unknown\./, name);
     assert.match(text, pattern, name);
     assert.ok(!text.includes("private-body"));
   }
-});
-test("on-chain refusals and a confirmed CPFP target are definite results", async () => {
-  status = 200; response = "no channel available";
-  const refused = (await call("pay_on_chain", { address: "tb1qexampleaddress0000", amountSat: 1000, feerateSatByte: 2 })).result;
-  assert.equal(refused.isError, true);
-  assert.match(refused.content[0].text, /Nothing was published\. Reason: no channel available/);
-  response = "either the tx is already confirmed or has a higher feerate";
-  assert.deepEqual(JSON.parse((await call("bump_fee", { feerateSatByte: 3 })).result.content[0].text),
-    { reason: response, status: "not_needed" });
-  response = "Failure(InsufficientFunds)\n\u0007";
-  assert.match((await call("bump_fee", { feerateSatByte: 3 })).result.content[0].text, /Reason: Failure\(InsufficientFunds\)$/);
 });

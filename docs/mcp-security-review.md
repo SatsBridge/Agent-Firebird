@@ -388,3 +388,14 @@ than it should be. **Low** means defense in depth.
 | ID | Priority | Finding | Proposed fix |
 |---|---|---|---|
 | F1 | High, before it ships | A script engine runs code that the agent writes. No hook or static check can examine such code completely. | Stage 4 of the plan. Run scripts in a separate container with no secrets, no network (or only a read-only price feed), a read-only root, `cap_drop: [ALL]`, and limits on CPU time, memory and processes. Scripts output order intents as data. Only the MCP guard can sign or pay. |
+
+## Payment tools removed, 2026-12-04
+
+`pay_offer`, `pay_lightning_address`, `pay_on_chain` and `bump_fee` are removed
+from the server and the Phoenixd client, ahead of the spending policy. The only
+tools that spend are `pay_invoice` and `commit`, still without limits. The live
+E2E script no longer pays offers, Lightning addresses or on-chain. Offers can
+still be created and decoded, and history still shows earlier on-chain records.
+The test file timeout is now 60 s: the vault tests passed 20 s on a loaded host.
+Verified: unit and MCP tests (250), also in the Docker test step. Not run: live
+E2E.

@@ -37,20 +37,20 @@ HELIOS_EXECUTION_RPC=https://your-provider/key scripts/init-secrets.sh
 
 ## Phoenixd MCP
 
-The MCP service has 20 wallet tools:
+The MCP service has 16 wallet tools:
 
 | Group | Tools |
 |---|---|
 | Node | `get_info`, `get_balance`, `estimate_liquidity_fees` |
 | Receive | `create_invoice` (description or `descriptionHash`), `create_offer`, `get_offer`, `get_ln_address`, `get_swap_in_address` |
 | Inspect | `decode_invoice`, `decode_offer` |
-| Pay | `pay_invoice`, `pay_offer`, `pay_lightning_address`, `pay_on_chain` (splice-out), `bump_fee` (CPFP) |
+| Pay | `pay_invoice` |
 | Status and history | `get_incoming_by_hash`, `get_outgoing_by_hash`, `get_outgoing_by_id`, `list_incoming`, `list_outgoing` |
 
 Payments execute directly. Anyone able to launch an MCP session has authority
 to spend the wallet balance. No tool signs a caller-provided LNURL challenge;
 only the vault asks Phoenixd for signatures, after its own checks. Tool hints
-mark the pay tools, `bump_fee` and `commit` as destructive, and the server
+mark `pay_invoice` and `commit` as destructive, and the server
 instructions tell the client to get approval before it calls them.
 Hints and instructions are advice to the client. They do not enforce limits.
 There is no `sendAll`, no invoice webhook and no channel close.
@@ -125,31 +125,19 @@ docker compose --profile e2e run --rm --build mcp-e2e
 E2E_AMOUNT_SAT=100 docker compose --profile e2e run --rm --build mcp-e2e
 ```
 
-The runner starts the real MCP executable over stdio. In both directions it
-pays a BOLT11 invoice and a BOLT12 offer. It also pays the peer's Lightning
-address, and has the peer pay a `descriptionHash` invoice that it then finds
-with `list_incoming` by external ID. Each payment requires a settled sender
-record and a matching paid receiver record with the expected hash and amount.
+The runner starts the real MCP executable over stdio. It pays a BOLT11 invoice
+in both directions, creates and decodes an offer, and has the peer pay a
+`descriptionHash` invoice that it then finds with `list_incoming` by external
+ID. Each payment requires a settled sender record and a matching paid receiver
+record with the expected hash and amount.
 Missing funding or failed settlement produces a nonzero exit status.
 
-The on-chain tools spend mining fees and leave an unconfirmed transaction, so
-they run only when you ask for them:
-
-```bash
-E2E_ONCHAIN_SAT=2000 E2E_FEERATE=2 \
-  docker compose --profile e2e run --rm -e E2E_ONCHAIN_SAT -e E2E_FEERATE mcp-e2e
-```
-
-This sends the amount to the peer's swap-in address with `pay_on_chain`,
-finds its `splice_out` record, then calls `bump_fee`. The
-[testing specification](docs/testing.md) lists each step, its pass criteria
+The [testing specification](docs/testing.md) lists each step, its pass criteria
 and its cost.
 
-Invoice payment hashes are printed before sending. Offer and Lightning address
-hashes are known only after payment. If a run is interrupted or reports an
-unknown outcome, reconcile those hashes, or `list_outgoing` for the time of
-the run, on the sender before starting a new run. A new run creates new
-invoices.
+Invoice payment hashes are printed before sending. If a run is interrupted or
+reports an unknown outcome, reconcile those hashes on the sender before starting
+a new run. A new run creates new invoices.
 
 Stop the peer with `docker compose --profile e2e stop phoenixd-peer`. Its
 volume preserves the seed, channels and funding for the next test run.
@@ -245,11 +233,6 @@ for LNURL features and small Firebird changes. At this time it is upstream
   `HELIOS_FALLBACK` (a checkpoint sync API). For any other use, set
   `HELIOS_CHECKPOINT` to a finalized block root that you checked yourself.
   `--load-external-fallback` is never used.
-- **Payments to counterparties' servers.** `pay_lightning_address` makes
-  phoenixd resolve the domain (BIP-353 DNS or LNURL-pay over HTTPS). The
-  request comes from the wallet container. `pay_on_chain` and `bump_fee`
-  refuse fee rates above 500 sat/vbyte; phoenixd refuses addresses of other
-  chains.
 - **Back up the phoenixd volume** (`agent-firebird_phoenixd_testnet_data`). It
   holds `seed.dat`. One seed must never run in two phoenixd instances at the
   same time: this force-closes channels.
@@ -300,7 +283,7 @@ for LNURL features and small Firebird changes. At this time it is upstream
 ## Testing
 
 See the [testing specification](docs/testing.md): unit and MCP tests, CI,
-Compose smoke, live Lightning and on-chain E2E, the Ethereum CLI and the
+Compose smoke, live Lightning E2E, the Ethereum CLI and the
 vault flow, with pass criteria and recovery steps.
 
 ## Continuous integration
@@ -316,7 +299,7 @@ image and runs its tests with coverage.
 The feature set of the Phoenixd tools follows
 [phoenixd-mcp-server](https://github.com/Sharmaz/phoenixd-mcp-server) by Ivan
 Robles (Sharmaz), MIT license. Firebird took from it the tool list for BOLT12
-offers, Lightning addresses, on-chain sends, fee bumps, incoming history,
+offers, incoming history,
 description hashes and lookup by payment ID. The code is a separate
 implementation with input checks, outcome handling and redaction. Firebird
 does not copy its source code.
