@@ -11,9 +11,9 @@ export const safeAddress = "0xD77Ae6d44C6f3808D8253cfCA836efBF12743689";
 export const paymentHash = "ab".repeat(32);
 export const sessionK1 = "cd".repeat(32);
 export const encodeLnurl = raw => bech32.encode("lnurl", bech32.toWords(Buffer.from(raw)), 4096);
-export function feeInvoice(timestamp = Math.floor(Date.now() / 1000), expiry = 300) {
+export function feeInvoice(timestamp = Math.floor(Date.now() / 1000), expiry = 300, serial = 0) {
   const toWords = (number, count) => Array.from({ length: count }, (_, i) => Math.floor(number / 32 ** (count - i - 1)) % 32);
-  return bech32.encode("lntb100n", [...toWords(timestamp, 7), 6, 0, 2, ...toWords(expiry, 2), ...Array(104).fill(0)], 16384);
+  return bech32.encode("lntb100n", [...toWords(timestamp, 7), 6, 0, 2, ...toWords(expiry, 2), ...Array(102).fill(0), ...toWords(serial, 2)], 16384);
 }
 export const loginLnurl = (base, extras = "&_ext_sb_prepare=no&_ext_sb_type=userOp") => encodeLnurl(`${base}/login?tag=login&k1=${sessionK1}&action=register${extras}`);
 export const calls = [{ to: zeroAddress, value: "0", data: "0x" }];
@@ -43,6 +43,7 @@ export async function backend() {
     loginPatch: {}, ownerPatch: {}, initPatch: {}, preparePatch: {}, responseStatus: 200, invoicePatch: {},
     responseBody: undefined, signError: undefined, payError: undefined, payMismatch: false, chainId: "0xaa36a7" };
   let base;
+  const invoices = new Map();
   const send = event => { for (const stream of streams) stream.write(`data: ${JSON.stringify(event)}\r\n\r\n`); };
   const server = createServer(async (req, res) => {
     let body = "";
@@ -60,7 +61,9 @@ export async function backend() {
         signSessionK1Lnurl: loginLnurl(base, state.loginExtras), ...state.initPatch })}\n\n`);
     } else if (req.url === "/prepare") {
       const calls = JSON.parse(new URLSearchParams(body).get("calls"));
-      state.lastPrepared = prepared(base, calls, state.operationPatch);
+      const feeInvoiceLn = feeInvoice(undefined, undefined, invoices.size);
+      state.lastPrepared = { ...prepared(base, calls, state.operationPatch), feeInvoiceLn };
+      invoices.set(feeInvoiceLn, state.lastPrepared.userOpHash);
       json(res, state.responseBody ?? { ...state.lastPrepared, ...state.preparePatch }, state.responseStatus);
     } else if (req.url.startsWith("/receipts")) {
       if (state.receiptRedirect) { res.writeHead(302, { location: `${base}/stolen` }); res.end(); }
@@ -85,8 +88,8 @@ export async function backend() {
       }
     },
     async getInfo() { return { chain: "testnet3" }; },
-    async decodeInvoice() { return { chain: "testnet3", paymentHash, amount: 10000,
-      description: `service fee for ${state.lastPrepared.userOpHash}`, expirySeconds: 300, ...state.invoicePatch }; },
+    async decodeInvoice(invoice) { return { chain: "testnet3", paymentHash, amount: 10000,
+      description: `service fee for ${invoices.get(invoice) ?? state.lastPrepared.userOpHash}`, expirySeconds: 300, ...state.invoicePatch }; },
     async getOutgoingByHash() { if (state.lookupError) throw new Error("private-error"); return state.paymentStatus; },
     async payInvoice() {
       state.payments++;

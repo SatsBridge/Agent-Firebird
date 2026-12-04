@@ -25,7 +25,7 @@ Use Node 24. The test command compiles TypeScript, then runs
 |---|---|
 | `tests/client.test.mjs` | Phoenixd HTTP client against a stubbed `fetch`: request paths, form bodies, authentication, redirects, timeouts, response schemas, unit conversion, removal of preimages and invoices, and the three payment outcomes. |
 | `tests/server.test.mjs` | The real MCP server over an in-memory transport against a local fake Phoenixd: discovery, hints, instructions, each wallet tool, input refusal before any request, and error messages. |
-| `tests/vault-*.test.mjs`, `tests/fixtures/` | Vault login, identity pin, operation checks, fee invoice checks, commit recovery and receipts against a local fake lnurl2evm. |
+| `tests/vault-*.test.mjs`, `tests/fixtures/` | Vault login, identity pin, operation checks, fee invoice checks, commit recovery, completed operations, the prepared batch limit and receipts against a local fake lnurl2evm. |
 | `tests/eth-wallet.test.mjs` | Sepolia CLI against a local JSON-RPC fixture. |
 | `tests/rpc-filter.test.mjs` | The temporary execution RPC filter against a local fake upstream: what it removes, byte-for-byte pass-through, errors without the URL. |
 | `tests/e2e-receipt.test.mjs` | The receipt check that the live E2E uses. |

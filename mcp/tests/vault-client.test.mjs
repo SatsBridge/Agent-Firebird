@@ -8,6 +8,21 @@ import { PaymentFailedError } from "../dist/phoenixd/client.js";
 import { validateSafe, safeAddress as deriveSafe } from "../dist/vault/security.js";
 import { backend, calls, ownerKey, rawSafe, safeAddress, ownerAddress, receipt, paymentHash, sessionK1, encodeLnurl } from "./fixtures/vault.mjs";
 
+const COMPLETED = /already completed.*get_receipts.*userOpHash.*prepare.*audit\.jsonl/;
+const CAPACITY = /capacity reached/;
+const nth = index => [{ ...calls[0], value: String(index) }];
+async function unresolved(client, count) {
+  const plans = [];
+  for (let index = 0; index < count; index++) plans.push(await client.prepare(nth(index)));
+  return plans;
+}
+async function complete({ client, state }, wanted, success = true) {
+  const plan = await client.prepare(wanted);
+  state.paymentStatus = { status: "none" };
+  state.receiptRows = [receipt(plan.userOpHash, success)];
+  assert.equal((await client.commit(plan.accAbstOpK1, 0)).status, "committed");
+  return plan;
+}
 async function setup(t, overrides = {}) {
   const server = await backend();
   const dataDir = await mkdtemp(`${tmpdir()}/firebird-vault-`);
@@ -26,7 +41,7 @@ test("status shares one login, pins identity, and excludes tokens and LNURLs", a
   assert.equal(pin.safe, safeAddress);
   assert.ok(!JSON.stringify(a).includes("token"));
 });
-test("prepare verifies wire form, invoice and token; concurrent commits sign/pay once and cache receipt", async t => {
+test("prepare verifies wire form, invoice and token; concurrent commits sign/pay once and share the receipt", async t => {
   const { client, state, dataDir } = await setup(t);
   const plan = await client.prepare(calls);
   const post = state.requests.find(req => req.url === "/prepare");
@@ -41,7 +56,9 @@ test("prepare verifies wire form, invoice and token; concurrent commits sign/pay
   assert.equal(a.success, true);
   assert.equal(state.signs, 2);
   assert.equal(state.payments, 1);
-  assert.deepEqual(await client.commit(plan.accAbstOpK1, 0), a);
+  await assert.rejects(client.commit(plan.accAbstOpK1, 0), COMPLETED);
+  assert.equal(state.signs, 2);
+  assert.equal(state.payments, 1);
   assert.ok(state.requests.some(req => req.url === "/receipts?rescan=no"));
   const log = await readFile(`${dataDir}/audit.jsonl`, "utf8");
   assert.ok(!/private-token|hidden|lntb1/.test(log));
@@ -56,7 +73,7 @@ test("a reverted EVM receipt is final and never causes repayment", async t => {
   const result = await client.commit(plan.accAbstOpK1, 0);
   assert.equal(result.status, "committed");
   assert.equal(result.success, false);
-  await client.commit(plan.accAbstOpK1, 0);
+  await assert.rejects(client.commit(plan.accAbstOpK1, 0), COMPLETED);
   assert.equal(state.payments, 1);
 });
 test("pending receipt can later settle without signing or paying again", async t => {
@@ -478,4 +495,122 @@ test("errors before any signature request keep their text", async t => {
   state.lookupError = true;
   await assert.rejects(client.commit(plan.accAbstOpK1, 0), /private-error/);
   assert.equal(state.signs, 1);
+});
+
+test("128 completed operations, reverted ones included, do not block prepare", async t => {
+  const vault = await setup(t);
+  for (let index = 0; index < 128; index++) await complete(vault, nth(index), index % 2 === 0);
+  assert.ok((await vault.client.prepare(nth(128))).accAbstOpK1);
+});
+test("128 unsigned unexpired operations block prepare", async t => {
+  const { client, state } = await setup(t);
+  await unresolved(client, 128);
+  await assert.rejects(client.prepare(nth(128)), CAPACITY);
+  assert.equal(state.signs, 1);
+  assert.equal(state.payments, 0);
+});
+test("128 signed unsettled operations keep their places after expiry", async t => {
+  const { client, state } = await setup(t);
+  const failures = [undefined, new Error("timeout"), new PaymentFailedError("refused", paymentHash)];
+  const statuses = new Set();
+  for (let index = 0; index < 128; index++) {
+    const plan = await client.prepare(nth(index));
+    state.paymentStatus = { status: "none" };
+    state.payError = failures[index % 3];
+    statuses.add((await client.commit(plan.accAbstOpK1, 0)).status);
+  }
+  assert.deepEqual([...statuses], ["pending", "payment_unknown", "payment_failed"]);
+  later(t);
+  await assert.rejects(client.prepare(nth(128)), CAPACITY);
+});
+test("parallel prepares near the limit do not exceed it", async t => {
+  const { client, state } = await setup(t);
+  await unresolved(client, 127);
+  const results = await Promise.allSettled([127, 128, 129].map(index => client.prepare(nth(index))));
+  assert.equal(results.filter(result => result.status === "fulfilled").length, 1);
+  for (const result of results.filter(result => result.status === "rejected")) assert.match(result.reason.message, CAPACITY);
+  assert.equal(state.signs, 1);
+  assert.equal(state.payments, 0);
+});
+test("a completed operation cannot be prepared again, with the same or a new fee invoice", async t => {
+  const vault = await setup(t);
+  const plan = await complete(vault, calls);
+  const invoice = vault.state.lastPrepared.feeInvoiceLn;
+  vault.state.paymentStatus = { status: "none" };
+  vault.state.preparePatch = { feeInvoiceLn: invoice };
+  await assert.rejects(vault.client.prepare(calls), COMPLETED);
+  vault.state.preparePatch = {};
+  vault.state.invoicePatch = { paymentHash: "12".repeat(32) };
+  await assert.rejects(vault.client.prepare(calls), COMPLETED);
+  assert.notEqual(vault.state.lastPrepared.feeInvoiceLn, invoice);
+  await assert.rejects(vault.client.commit(`0x${plan.accAbstOpK1.toUpperCase()}`, 0), COMPLETED);
+  assert.equal(vault.state.signs, 2);
+  assert.equal(vault.state.payments, 1);
+});
+test("a prepare in flight while its operation completes is refused", async t => {
+  const { client, state, phoenixd } = await setup(t);
+  const plan = await client.prepare(calls);
+  const decode = phoenixd.decodeInvoice;
+  const gate = Promise.withResolvers();
+  const reached = Promise.withResolvers();
+  phoenixd.decodeInvoice = async invoice => {
+    reached.resolve();
+    await gate.promise;
+    return decode(invoice);
+  };
+  const again = client.prepare(calls);
+  const refused = assert.rejects(again, COMPLETED);
+  await reached.promise;
+  state.receiptRows = [receipt(plan.userOpHash)];
+  await client.commit(plan.accAbstOpK1, 0);
+  gate.resolve();
+  await refused;
+  assert.equal(state.signs, 2);
+  assert.equal(state.payments, 1);
+});
+test("a commit that joins during the receipt audit gets the result; a later one is refused", async t => {
+  const { client, state } = await setup(t);
+  const plan = await client.prepare(calls);
+  state.receiptRows = [receipt(plan.userOpHash)];
+  const audit = client.audit.bind(client);
+  let joined;
+  client.audit = async event => {
+    if (event.type === "commit.receipt") joined = client.commit(plan.accAbstOpK1, 0);
+    await audit(event);
+  };
+  const first = await client.commit(plan.accAbstOpK1, 0);
+  assert.deepEqual(await joined, first);
+  await assert.rejects(client.commit(plan.accAbstOpK1, 0), COMPLETED);
+  assert.equal(state.signs, 2);
+  assert.equal(state.payments, 1);
+});
+test("an operation that settles on a later commit frees its place", async t => {
+  const { client, state } = await setup(t);
+  const [plan] = await unresolved(client, 128);
+  assert.equal((await client.commit(plan.accAbstOpK1, 0)).status, "pending");
+  await assert.rejects(client.prepare(nth(128)), CAPACITY);
+  state.receiptRows = [receipt(plan.userOpHash)];
+  assert.equal((await client.commit(plan.accAbstOpK1, 0)).status, "committed");
+  assert.ok((await client.prepare(nth(128))).accAbstOpK1);
+  await assert.rejects(client.prepare(nth(129)), CAPACITY);
+  assert.equal(state.payments, 1);
+});
+test("a failed receipt audit keeps the result, frees the place and remembers the operation", async t => {
+  const { client, state } = await setup(t);
+  const [plan] = await unresolved(client, 128);
+  state.receiptRows = [receipt(plan.userOpHash)];
+  const audit = client.audit.bind(client);
+  client.audit = async event => {
+    if (event.type === "commit.receipt") throw new Error("disk full");
+    await audit(event);
+  };
+  t.mock.method(console, "error", () => {});
+  const first = await client.commit(plan.accAbstOpK1, 0);
+  assert.equal(first.status, "committed");
+  assert.equal(console.error.mock.callCount(), 1);
+  await assert.rejects(client.commit(plan.accAbstOpK1, 0), COMPLETED);
+  await assert.rejects(client.prepare(nth(0)), COMPLETED);
+  assert.ok((await client.prepare(nth(128))).accAbstOpK1);
+  assert.equal(state.signs, 2);
+  assert.equal(state.payments, 1);
 });

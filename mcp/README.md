@@ -124,10 +124,23 @@ record after a timeout is not proof of failure. Once paid, later commits only
 look for receipts. An EVM revert still spends the Lightning fee. Receipts are
 backend reports; verify material results against the chain separately.
 
-Prepared batches live only in their MCP process. Keep the same stdio session
-between prepare and commit. After a restart or lost connection, inspect the
-audit, `get_outgoing_by_hash` and `get_receipts` before preparing a replacement;
-the old operation may already have executed. Raw EVM CALLs can spend the vault's
+An operation is completed when `commit` gets its final receipt, successful or
+not. Calls that already wait for that run get the same result. Later `commit`
+and `prepare_batch` calls for the operation are refused, without a signature or
+payment of the operation. Look for the result with `get_receipts`, using the
+`userOpHash` from the `prepare_batch` response, and in `audit.jsonl`. Neither
+is guaranteed to hold the receipt: the backend cache has no known lifetime and
+an audit write can fail.
+
+A process holds at most 128 operations that are not completed; then
+`prepare_batch` is refused. An expired operation that was never signed or paid
+is removed. Unsettled and signed operations keep their places.
+
+Prepared batches and the identifiers of completed operations live only in their
+MCP process. Keep the same stdio session between prepare and commit. After a
+restart or lost connection, inspect the audit, `get_outgoing_by_hash` and
+`get_receipts` before preparing a replacement; the old operation may already
+have executed. Raw EVM CALLs can spend the vault's
 assets; there are no asset allowlists, daily budgets or swap price policies.
 
 The [Ethereum vault test profile](../README.md#ethereum-vault-test-profile)

@@ -275,7 +275,9 @@ Changes after a comparison of the checks that run before a signature:
   removed when it expires.
 - A prepared batch that was signed or paid stays in memory until a restart, also
   after its receipt. After 128 such batches `prepare_batch` is refused. A
-  restart does not settle an unsettled operation: reconcile it first.
+  restart does not settle an unsettled operation: reconcile it first. The part
+  about completed operations changed later; see
+  [Completed vault operations](#completed-vault-operations-2026-12-04).
 
 ### Residual risk: the login signature
 
@@ -295,6 +297,32 @@ the Compose smoke in a separate project, where `vault_status` with an
 unreachable backend failed closed without an audit entry. The recorded live
 operation LNURL and the backend login form pass the new character check. Not
 run: a live vault flow and live E2E.
+
+## Completed vault operations, 2026-12-04
+
+A completed operation (final receipt, successful or not) kept its prepared batch
+until a restart, so 128 settled operations blocked `prepare_batch`. Parallel
+`prepare_batch` calls could also pass the limit. Changes:
+
+- The call that gets the final receipt returns it and removes the batch. Calls
+  that wait for the same run get the same result.
+- The process keeps the identifiers of completed operations, without batch or
+  result, until it stops. Later `commit` and `prepare_batch` calls for them are
+  refused without an operation signature or payment, also with a new fee
+  invoice. A failed `commit.receipt` audit write does not change this.
+- The limit of 128 is checked again immediately before a batch is stored.
+- Unsettled and signed operations keep their places. Removal of expired
+  unsigned batches is unchanged.
+
+After a restart the identifiers are gone, as the batches are. The result of a
+completed operation is no longer available from `commit`: use `get_receipts` and
+`audit.jsonl`, which are not guaranteed to hold it.
+
+Verified on 2026-12-04: unit and MCP tests (258), also in the CI Docker step
+without a network; `npm audit --omit=dev`; the Compose smoke in a separate
+project. In the smoke, Helios first failed to sync (`Checkpoint not in returned
+slot`) and passed the `eth_call` after a restart of that service. Not run: a
+live vault flow and live E2E.
 
 ## Hardening backlog
 

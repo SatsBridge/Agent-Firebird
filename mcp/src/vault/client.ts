@@ -25,8 +25,9 @@ type Batch = {
   response: Prepared; session: Snapshot; calls: WireCall[]; paymentHash: string;
   feeSat: number; expiresAt: number; attempted: boolean; paid: boolean;
   signature?: "requested" | "done";
-  result?: unknown; inFlight?: Promise<unknown> | undefined;
+  inFlight?: Promise<unknown> | undefined;
 };
+const COMPLETED = "Operation already completed; it is not signed or paid again. Check get_receipts for the userOpHash from the prepare response, and audit.jsonl; neither is guaranteed to hold the receipt.";
 const receiptSchema = z.object({ receiptType: z.literal("userOp"), receipt: z.object({
   userOpHash: hash, success: z.boolean(), actualGasUsed: uint, actualGasCost: uint,
   receipt: z.object({ transactionHash: hash, blockNumber: uint }),
@@ -71,6 +72,7 @@ export class VaultClient {
   readonly session: VaultSession;
   // shortcut: batches and commit locks are per process; add durable recovery for unattended restarts.
   private readonly batches = new Map<string, Batch>();
+  private readonly completed = new Set<string>();
   constructor(private readonly phoenixd: PhoenixdClient, private readonly options: VaultOptions) {
     serviceUrl(options.base);
     serviceUrl(options.rpc);
@@ -147,11 +149,14 @@ export class VaultClient {
     return { address: session.address, chainId: sepolia.id,
       balanceWei: (await client.getBalance({ address: address.parse(session.address), blockTag: "finalized" })).toString() };
   }
+  private requireCapacity(): void {
+    if (this.batches.size >= 128) throw new VaultError("Prepared batch capacity reached. Reconcile outstanding operations or restart after review.");
+  }
   async prepare(calls: WireCall[]) {
     const checked = z.array(wireCall).min(1).max(20).parse(calls);
     // Bound retained state without ever evicting an attempted payment.
     for (const [key, batch] of this.batches) if (!batch.signature && !batch.inFlight && batch.expiresAt < Date.now()) this.batches.delete(key);
-    if (this.batches.size >= 128) throw new VaultError("Prepared batch capacity reached. Reconcile outstanding operations or restart after review.");
+    this.requireCapacity();
     const session = await this.session.login();
     refuseSelfCall(checked, session.address);
     const response = prepareSchema.parse(await this.request(session.prepareUrl, {
@@ -167,10 +172,12 @@ export class VaultClient {
     if (invoice.expirySeconds !== undefined && invoice.expirySeconds !== null
       && (!Number.isSafeInteger(invoice.expirySeconds) || invoice.expirySeconds <= 0)) throw new VaultError("Fee invoice expired.");
     const key = response.accAbstOpK1.replace(/^0x/, "").toLowerCase();
+    if (this.completed.has(key)) throw new VaultError(COMPLETED);
     if (this.batches.has(key)) throw new VaultError("Operation already prepared. Use its existing commit identifier.");
     const expiresAt = Math.min(invoiceDeadline(response.feeInvoiceLn), Date.now() + 300_000) - 5000;
     const batch: Batch = { response, session, calls: checked, paymentHash: invoice.paymentHash,
       expiresAt, feeSat: Math.ceil(invoice.amount! / 1000), attempted: false, paid: false };
+    this.requireCapacity();
     this.batches.set(key, batch);
     this.session.token = response.authToken;
     return { accAbstOpK1: key, userOpHash: response.userOpHash, address: session.address, calls: checked,
@@ -196,17 +203,18 @@ export class VaultClient {
     });
   }
   async commit(k1: string, waitMs = 30_000): Promise<unknown> {
-    const batch = this.batches.get(k1.replace(/^0x/, "").toLowerCase());
+    const key = k1.replace(/^0x/, "").toLowerCase();
+    if (this.completed.has(key)) throw new VaultError(COMPLETED);
+    const batch = this.batches.get(key);
     if (!batch) throw new VaultError("Unknown prepared operation. After a restart, reconcile audit.jsonl, get_outgoing_by_hash and get_receipts before preparing again.");
-    if (batch.result) return batch.result;
-    batch.inFlight ??= this.runCommit(batch, waitMs).catch((error: unknown) => {
+    batch.inFlight ??= this.runCommit(key, batch, waitMs).catch((error: unknown) => {
       if (!batch.signature) throw error;
       const reason = error instanceof VaultError ? error.message : "Commit failed. Reconcile before preparing again.";
       throw new VaultError(`${reason}${replayWarning(batch)}`);
     }).finally(() => { batch.inFlight = undefined; });
     return batch.inFlight;
   }
-  private async runCommit(batch: Batch, waitMs: number): Promise<unknown> {
+  private async runCommit(key: string, batch: Batch, waitMs: number): Promise<unknown> {
     const { response } = batch;
     validatePrepared(response, batch.session.safe, batch.session.address, batch.calls, this.options.base);
     const base = { accAbstOpK1: response.accAbstOpK1, userOpHash: response.userOpHash, paymentHash: batch.paymentHash };
@@ -249,10 +257,12 @@ export class VaultClient {
       try {
         const receipt = (await this.receipts()).find(receipt => same(receipt.userOpHash, response.userOpHash));
         if (receipt) {
-          batch.result = { ...base, status: "committed", ...receipt };
+          const result = { ...base, status: "committed", ...receipt };
           if (receipt.success && this.session.current) this.session.current.deployed = true;
           await this.outcome({ ...base, type: "commit.receipt", receipt });
-          return batch.result;
+          this.completed.add(key);
+          this.batches.delete(key);
+          return result;
         }
       } catch { /* A failed lookup cannot undo a payment or prove an EVM failure. */ }
       if (Date.now() >= deadline) break;
