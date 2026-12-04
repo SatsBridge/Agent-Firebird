@@ -2,6 +2,8 @@
 /.env
 # Secret files made by scripts/init-secrets.sh. Never committed.
 /secrets
+# Local MCP server list of the claude service (CLAUDE_MCP_CONFIG).
+/claude/managed-mcp.local.json
 /data
 *.log
 /.remember

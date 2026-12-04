@@ -74,9 +74,10 @@ services:
 
   # Claude Code, run in the stack instead of on the host:
   #   docker compose run --rm claude
-  # The `firebird` MCP server and its token come from the image and the
-  # secret. The credential is secrets/claude_credential
-  # (scripts/init-secrets.sh --claude).
+  # The MCP servers come from CLAUDE_MCP_CONFIG (default: only `firebird`),
+  # mounted as the managed MCP file: the agent cannot add servers. Tokens are
+  # in secrets/mcp_auth_token and secrets/claude_mcp_tokens. The credential
+  # is secrets/claude_credential (scripts/init-secrets.sh --claude).
   claude:
     profiles: [agent]
     build:
@@ -91,6 +92,10 @@ services:
     secrets:
       - mcp_auth_token
       - claude_credential
+      - claude_mcp_tokens
+    configs:
+      - source: claude_mcp
+        target: /etc/claude-code/managed-mcp.json
     read_only: true
     tmpfs:
       - /tmp
@@ -317,9 +322,17 @@ volumes:
 # File secrets, made by scripts/init-secrets.sh. Environment-sourced secrets
 # cannot be used: compose copies them into the container, and both services
 # have a read-only root filesystem. File secrets are bind mounts.
+configs:
+  # MCP servers of the `claude` service. Set CLAUDE_MCP_CONFIG in .env to use
+  # your own file; restart the service to apply it, no rebuild needed.
+  claude_mcp:
+    file: ${CLAUDE_MCP_CONFIG:-./claude/managed-mcp.json}
+
 secrets:
   claude_credential:
     file: ./secrets/claude_credential
+  claude_mcp_tokens:
+    file: ./secrets/claude_mcp_tokens
   eth_wallet_key:
     file: ./secrets/eth_wallet_key
   mcp_auth_token:

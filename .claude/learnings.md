@@ -104,3 +104,13 @@
 - Local nix shellcheck is newer than the CI runner's (0.10): a function used
   only by `trap` is SC2329 locally, SC2317 in CI. Use an inline trap string,
   and lint with `koalaman/shellcheck:v0.10.0` too.
+
+## 2026-12-04 — MCP server list of the claude service
+- `/etc/claude-code/managed-mcp.json` gives exclusive control: `claude mcp add`
+  stops with "enterprise MCP configuration is active". Change the list on the
+  host (Compose `configs:` mount), not in the console.
+- `headersHelper` gets `CLAUDE_CODE_MCP_SERVER_NAME`, so one helper serves
+  many servers. A helper that fails makes Claude Code try OAuth: the error is
+  "Dynamic Client Registration rejected", not the helper's message.
+- Local hadolint v2.12.0 gives DL3006 on `FROM ${ARG}`; v2.14+ (CI: v2.15.1)
+  does not. Use `ghcr.io/hadolint/hadolint:v2.14.0` or newer.

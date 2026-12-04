@@ -147,8 +147,8 @@ it has no route to phoenixd or Helios, no host folders and no Docker socket.
 | Item | Value |
 |---|---|
 | Image | `claude/Dockerfile`, `@anthropic-ai/claude-code` pinned in `claude/package-lock.json` |
-| MCP server | `firebird` at `http://mcp:8790/mcp`, set in `/etc/claude-code/managed-mcp.json`. Other MCP servers cannot be added. |
-| MCP token | `secrets/mcp_auth_token`, read by a `headersHelper` on each connection. It is not in the configuration. |
+| MCP servers | `CLAUDE_MCP_CONFIG` (default `claude/managed-mcp.json`: only `firebird` at `http://mcp:8790/mcp`), mounted as `/etc/claude-code/managed-mcp.json`. The agent and the console cannot add servers. See [Add MCP servers](#add-mcp-servers). |
+| MCP tokens | `secrets/mcp_auth_token` (`firebird`) and `secrets/claude_mcp_tokens` (other servers), read by a `headersHelper` on each connection. They are not in the configuration. |
 | Anthropic credential | `secrets/claude_credential`: an API key or an OAuth token from `claude setup-token` |
 | Instructions | `/etc/claude-code/CLAUDE.md` (testnet, policy refusals are final, reconcile unknown payments) |
 | Volumes | `claude_home` (`/home/node`: settings, sessions), `claude_workspace` (`/workspace`) |
@@ -166,6 +166,41 @@ docker compose run --rm claude -p "Show the policy and the balance"
 Claude Code asks before each tool call, as on the host. The MCP server asks
 again for spends above the [approval](mcp/README.md#approval) limits. The
 container has Internet access for the Anthropic API.
+
+#### Add MCP servers
+
+The server list is a setup step on the host, not a console command. When a
+managed MCP file is present, `claude mcp add` stops with "enterprise MCP
+configuration is active". This prevents the agent from adding servers itself.
+
+```bash
+cp claude/managed-mcp.json claude/managed-mcp.local.json   # git-ignored
+echo 'CLAUDE_MCP_CONFIG=./claude/managed-mcp.local.json' >> .env
+```
+
+Add the servers to `claude/managed-mcp.local.json`, next to `firebird`:
+
+```json
+{
+  "mcpServers": {
+    "firebird": { "type": "http", "url": "http://mcp:8790/mcp",
+                  "headersHelper": "/usr/local/bin/firebird-mcp-headers" },
+    "example":  { "type": "http", "url": "https://mcp.example.com/mcp",
+                  "headersHelper": "/usr/local/bin/mcp-token-header" }
+  }
+}
+```
+
+- Bearer token: set `headersHelper` to `/usr/local/bin/mcp-token-header` and
+  store the token with `scripts/init-secrets.sh --mcp-token example` (prompt
+  does not show it). The helper finds the token by the server name.
+- OAuth server: leave out `headersHelper` and log in with `/mcp` in the
+  console. Claude Code keeps the token in the `claude_home` volume.
+- stdio server: its program must be in the image (the root file system is
+  read-only), so add it to `claude/Dockerfile`.
+- The container reaches only `mcp` and the Internet, not host ports.
+
+Start a new session to apply the list: `docker compose run --rm claude mcp list`.
 
 ### Connect over stdio
 

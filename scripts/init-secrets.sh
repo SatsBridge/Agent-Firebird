@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Makes the secret files that docker-compose.yml mounts. Existing files are
 # kept, so this is safe to run again; delete a file to make it new.
-# Pass --e2e for the test peer, --eth-wallet for the Sepolia test wallet, or
-# --claude for the credential of the claude service.
+# Pass --e2e for the test peer, --eth-wallet for the Sepolia test wallet,
+# --claude for the credential of the claude service, or --mcp-token NAME for
+# the bearer token of an MCP server NAME in CLAUDE_MCP_CONFIG.
 #
 #   phoenixd_password          full-access phoenixd API password (random)
 #   phoenixd_password_limited  limited-access phoenixd API password (random)
@@ -10,6 +11,9 @@
 #   eth_wallet_key            independent Sepolia private key (--eth-wallet)
 #   claude_credential          Anthropic API key or `claude setup-token`
 #                              OAuth token (--claude, read from stdin)
+#   claude_mcp_tokens          "<server name>=<token>" lines for the MCP
+#                              servers of CLAUDE_MCP_CONFIG (--claude makes
+#                              it; --mcp-token NAME adds a line from stdin)
 #   helios_execution_rpc       Sepolia execution RPC URL; must support
 #                              eth_getProof. Set HELIOS_EXECUTION_RPC to use
 #                              a provider URL instead of the public default.
@@ -19,10 +23,15 @@
 # as different users inside their containers.
 set -euo pipefail
 
-if [[ $# -gt 1 || ($# -eq 1 && $1 != --e2e && $1 != --eth-wallet && $1 != --claude) ]]; then
-  printf 'Usage: %s [--e2e | --eth-wallet | --claude]\n' "$0" >&2
+usage() {
+  printf 'Usage: %s [--e2e | --eth-wallet | --claude | --mcp-token NAME]\n' "$0" >&2
   exit 1
-fi
+}
+case "$#:${1:-}" in
+  0: | 1:--e2e | 1:--eth-wallet | 1:--claude) ;;
+  2:--mcp-token) [[ $2 =~ ^[A-Za-z0-9_-]+$ ]] || usage ;;
+  *) usage ;;
+esac
 
 # Tested 2026-12-03: serves eth_getProof inside the window Helios needs. The
 # publicnode endpoint gave inconsistent heads and a short proof window.
@@ -62,6 +71,16 @@ write_secret() {
   tmp=""
 }
 
+# Read a secret from stdin without echo, so that it is not on the screen, in
+# the arguments or in the shell history.
+read_hidden() {
+  local prompt=$1 value=""
+  if [[ -t 0 ]]; then printf '%s: ' "${prompt}" >&2; fi
+  IFS= read -rs value || true
+  if [[ -t 0 ]]; then printf '\n' >&2; fi
+  printf '%s' "${value}"
+}
+
 mkdir -p -- "${secrets_dir}"
 chmod 0700 -- "${secrets_dir}"
 
@@ -82,13 +101,28 @@ fi
 if [[ ${1:-} == --claude ]]; then
   credential=""
   if [[ ! -e ${secrets_dir}/claude_credential ]]; then
-    # Read without echo, so that the credential is not on the screen, in the
-    # arguments or in the shell history.
-    if [[ -t 0 ]]; then printf 'Anthropic API key or OAuth token: ' >&2; fi
-    IFS= read -rs credential || true
-    if [[ -t 0 ]]; then printf '\n' >&2; fi
+    credential=$(read_hidden 'Anthropic API key or OAuth token')
     [[ ${credential} == sk-ant-* ]] || { printf 'not an Anthropic credential\n' >&2; exit 1; }
   fi
   write_secret claude_credential "${credential}"
   unset credential
 fi
+
+if [[ ${1:-} == --claude || ${1:-} == --mcp-token ]]; then
+  write_secret claude_mcp_tokens '# One line for each MCP server: <server name>=<token>'
+fi
+
+if [[ ${1:-} == --mcp-token ]]; then
+  name=$2
+  tokens="${secrets_dir}/claude_mcp_tokens"
+  if grep -q -- "^${name}=" "${tokens}"; then
+    printf 'claude_mcp_tokens has a token for %s. Remove its line and run again.\n' "${name}" >&2
+    exit 1
+  fi
+  token=$(read_hidden "Bearer token of MCP server ${name}")
+  [[ ${token} =~ ^[A-Za-z0-9._~+/=-]+$ ]] || { printf 'not a bearer token\n' >&2; exit 1; }
+  printf '%s=%s\n' "${name}" "${token}" >>"${tokens}"
+  unset token
+  printf 'added   %s to claude_mcp_tokens\n' "${name}"
+fi
+
