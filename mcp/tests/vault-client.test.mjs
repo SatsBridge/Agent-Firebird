@@ -1,17 +1,18 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { VaultClient, vaultFromEnv } from "../dist/vault/client.js";
 import { VaultSession } from "../dist/vault/session.js";
 import { PaymentFailedError } from "../dist/phoenixd/client.js";
-import { backend, calls, rawSafe, safeAddress, ownerAddress, receipt, paymentHash, sessionK1, encodeLnurl } from "./fixtures/vault.mjs";
+import { validateSafe, safeAddress as deriveSafe } from "../dist/vault/security.js";
+import { backend, calls, ownerKey, rawSafe, safeAddress, ownerAddress, receipt, paymentHash, sessionK1, encodeLnurl } from "./fixtures/vault.mjs";
 
 async function setup(t, overrides = {}) {
   const server = await backend();
   const dataDir = await mkdtemp(`${tmpdir()}/firebird-vault-`);
   const client = new VaultClient(server.phoenixd, { base: server.base, rpc: `${server.base}/rpc`, dataDir,
-    maxFeeSat: 100, timeoutMs: 200, loginTimeoutMs: 300, ...overrides });
+    maxFeeSat: 100, timeoutMs: 5000, loginTimeoutMs: 5000, ...overrides });
   t.after(async () => { client.close(); await server.close(); await rm(dataDir, { recursive: true, force: true }); });
   return { ...server, client, dataDir };
 }
@@ -283,7 +284,7 @@ test("the identity pin binds the instance; a pin without one is a testnet pin", 
   const pin = JSON.parse(await readFile(`${first.dataDir}/safe.json`, "utf8"));
   assert.equal(pin.instance, "sepolia");
   const moved = new VaultClient(first.phoenixd, { base: first.base, rpc: `${first.base}/rpc`, dataDir: first.dataDir,
-    maxFeeSat: 100, timeoutMs: 200, loginTimeoutMs: 300, instance: "testnet" });
+    maxFeeSat: 100, timeoutMs: 5000, loginTimeoutMs: 5000, instance: "testnet" });
   t.after(() => moved.close());
   await assert.rejects(moved.status(), /pin mismatch/);
   const { instance: _instance, ...legacy } = pin;
@@ -306,4 +307,175 @@ test("commit keeps polling after a failed receipt lookup and does not pay again"
   const result = await client.commit(plan.accAbstOpK1, 5000);
   assert.equal(result.status, "committed");
   assert.equal(state.payments, 1);
+});
+
+const parsedSafe = validateSafe(rawSafe, ownerKey, ownerAddress, safeAddress);
+const otherOwner = "0x1111111111111111111111111111111111111111";
+for (const [name, patch] of [
+  ["salt", { saltNonce: 1n }],
+  ["service owner", { owners: [{ address: otherOwner }, parsedSafe.owners[1]] }],
+]) test(`a changed ${name} is refused after a restart`, async t => {
+  const first = await setup(t);
+  await first.client.status();
+  first.client.close();
+  const changed = { ...parsedSafe, ...patch };
+  first.state.loginPatch = { accAbstAddress: deriveSafe(changed), accAbstParams: {
+    ...rawSafe, saltNonce: changed.saltNonce.toString(), owners: changed.owners } };
+  const restarted = new VaultClient(first.phoenixd, { base: first.base, rpc: `${first.base}/rpc`, dataDir: first.dataDir,
+    maxFeeSat: 100, timeoutMs: 5000, loginTimeoutMs: 5000 });
+  t.after(() => restarted.close());
+  await assert.rejects(restarted.status(), /pin mismatch/);
+});
+test("a pushed init is not signed by itself and login signatures are limited", async t => {
+  const { client, state, send, base } = await setup(t);
+  await client.status();
+  const k1 = "ef".repeat(32);
+  send({ type: "init", sessionK1: k1, chainId: 11155111,
+    signSessionK1Lnurl: encodeLnurl(`${base}/login?tag=login&k1=${k1}&action=register`) });
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.equal(state.signs, 1);
+  for (let attempt = 2; attempt <= 10; attempt++) {
+    client.close();
+    await client.status();
+  }
+  client.close();
+  await assert.rejects(client.status(), /rate limit/);
+  assert.equal(state.signs, 10);
+});
+
+const auditEvents = async (dataDir, type) => (await readFile(`${dataDir}/audit.jsonl`, "utf8"))
+  .trim().split("\n").map(line => JSON.parse(line)).filter(event => event.type === type);
+const restart = (t, first) => {
+  first.client.close();
+  const client = new VaultClient(first.phoenixd, { base: first.base, rpc: `${first.base}/rpc`, dataDir: first.dataDir,
+    maxFeeSat: 100, timeoutMs: 5000, loginTimeoutMs: 5000 });
+  t.after(() => client.close());
+  return client;
+};
+const watchPinAudit = (client, before) => {
+  const audit = client.audit.bind(client);
+  client.audit = async event => {
+    if (event.type === "pin.intent") await before();
+    await audit(event);
+  };
+};
+test("the identity pin is audited once, before it exists", async t => {
+  const first = await setup(t);
+  const seen = [];
+  watchPinAudit(first.client, async () => seen.push(await readFile(`${first.dataDir}/safe.json`, "utf8").catch(error => error.code)));
+  await first.client.status();
+  await restart(t, first).status();
+  assert.deepEqual(seen, ["ENOENT"]);
+  const events = await auditEvents(first.dataDir, "pin.intent");
+  assert.equal(events.length, 1);
+  const { at, type: _type, ...pinned } = events[0];
+  assert.ok(at);
+  assert.deepEqual(pinned, JSON.parse(await readFile(`${first.dataDir}/safe.json`, "utf8")));
+});
+test("a pin that another writer creates meanwhile wins", async t => {
+  const { client, dataDir } = await setup(t);
+  const other = JSON.stringify({ origin: "https://other.example", instance: "sepolia", chainId: 11155111, safe: ownerAddress, ownerKey });
+  watchPinAudit(client, () => writeFile(`${dataDir}/safe.json`, other));
+  await assert.rejects(client.status(), /pin mismatch/);
+  assert.equal(await readFile(`${dataDir}/safe.json`, "utf8"), other);
+});
+test("an unaudited identity pin is not kept", async t => {
+  const { client, phoenixd, dataDir } = await setup(t);
+  const sign = phoenixd.lnurlAuth;
+  phoenixd.lnurlAuth = async lnurl => {
+    await rm(`${dataDir}/audit.jsonl`);
+    await mkdir(`${dataDir}/audit.jsonl`);
+    await sign(lnurl);
+  };
+  await assert.rejects(client.status());
+  await assert.rejects(readFile(`${dataDir}/safe.json`), { code: "ENOENT" });
+});
+
+const MAY_EXECUTE = /signed operation can still execute.*twice/;
+const later = t => {
+  const now = Date.now;
+  t.mock.method(Date, "now", () => now() + 600_000);
+};
+test("results after signing say that the operation can still execute", async t => {
+  const failed = await setup(t);
+  const first = await failed.client.prepare(calls);
+  failed.state.payError = new PaymentFailedError("refused", paymentHash);
+  const result = await failed.client.commit(first.accAbstOpK1, 0);
+  assert.equal(result.status, "payment_failed");
+  assert.match(result.next, MAY_EXECUTE);
+
+  const unknown = await setup(t);
+  const second = await unknown.client.prepare(calls);
+  unknown.state.payError = new Error("timeout");
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const outcome = await unknown.client.commit(second.accAbstOpK1, 0);
+    assert.equal(outcome.status, "payment_unknown");
+    assert.match(outcome.next, MAY_EXECUTE);
+  }
+
+  const paid = await setup(t);
+  const third = await paid.client.prepare(calls);
+  const pending = await paid.client.commit(third.accAbstOpK1, 0);
+  assert.equal(pending.status, "pending");
+  assert.match(pending.next, MAY_EXECUTE);
+});
+test("an expired signed batch is kept and its error says that it can still execute", async t => {
+  const { client, state } = await setup(t);
+  const plan = await client.prepare(calls);
+  state.payError = new PaymentFailedError("refused", paymentHash);
+  await client.commit(plan.accAbstOpK1, 0);
+  later(t);
+  state.paymentStatus = { status: "none" };
+  await client.prepare([{ ...calls[0], value: "1" }]);
+  await assert.rejects(client.commit(plan.accAbstOpK1, 0), MAY_EXECUTE);
+});
+test("a failed signature request counts as possibly signed", async t => {
+  const { client, state } = await setup(t);
+  const plan = await client.prepare(calls);
+  state.signError = new Error("signer-private-timeout");
+  await assert.rejects(client.commit(plan.accAbstOpK1, 0), error => /A signature was requested/.test(error.message)
+    && MAY_EXECUTE.test(error.message) && !error.message.includes("signer-private"));
+  later(t);
+  await assert.rejects(client.commit(plan.accAbstOpK1, 0), MAY_EXECUTE);
+});
+
+test("a batch that was never signed or paid is not described as signed", async t => {
+  const expired = await setup(t);
+  const first = await expired.client.prepare(calls);
+  const external = await setup(t);
+  const second = await external.client.prepare(calls);
+  external.state.paymentStatus = { status: "pending" };
+  const unknown = await external.client.commit(second.accAbstOpK1, 0);
+  external.state.paymentStatus = { status: "succeeded", sentSat: 11, routingFeeSat: 1 };
+  const pending = await external.client.commit(second.accAbstOpK1, 0);
+  for (const result of [unknown, pending]) assert.doesNotMatch(result.next, /signed operation/);
+  later(t);
+  await assert.rejects(expired.client.commit(first.accAbstOpK1, 0), error => /expired/.test(error.message) && !/signed operation/.test(error.message));
+});
+test("errors after a successful signature say that the operation can still execute", async t => {
+  const unaudited = await setup(t);
+  const first = await unaudited.client.prepare(calls);
+  const sign = unaudited.phoenixd.lnurlAuth;
+  unaudited.phoenixd.lnurlAuth = async lnurl => {
+    await sign(lnurl);
+    await rm(`${unaudited.dataDir}/audit.jsonl`);
+    await mkdir(`${unaudited.dataDir}/audit.jsonl`);
+  };
+  const signedOnly = error => MAY_EXECUTE.test(error.message) && !/requested|EISDIR|audit\.jsonl/.test(error.message);
+  await assert.rejects(unaudited.client.commit(first.accAbstOpK1, 0), signedOnly);
+  assert.equal(unaudited.state.payments, 0);
+
+  const blind = await setup(t);
+  const second = await blind.client.prepare(calls);
+  blind.state.payError = new PaymentFailedError("refused", paymentHash);
+  await blind.client.commit(second.accAbstOpK1, 0);
+  blind.state.lookupError = true;
+  await assert.rejects(blind.client.commit(second.accAbstOpK1, 0), signedOnly);
+});
+test("errors before any signature request keep their text", async t => {
+  const { client, state } = await setup(t);
+  const plan = await client.prepare(calls);
+  state.lookupError = true;
+  await assert.rejects(client.commit(plan.accAbstOpK1, 0), /private-error/);
+  assert.equal(state.signs, 1);
 });

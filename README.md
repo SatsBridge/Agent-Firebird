@@ -256,6 +256,18 @@ for LNURL features and small Firebird changes. At this time it is upstream
 
 ## Known limits (tested 2026-12-03)
 
+- **A vault login signature can serve as a Safe owner signature** (found
+  2026-12-04). The vault backend chooses the login challenge, Phoenixd uses the
+  same key for logins and vault operations, and the signature covers 32 bytes
+  without their meaning. The backend holds the other key of the 2-of-2 Safe.
+  A hostile or compromised backend can get such a signature through any vault
+  tool, also one that only reads, because each of them can log in. The checks
+  in this repository do not stop this. Only a change of the backend can fix
+  it. Do not keep significant value in the vault.
+- The backend sets no expiry on a vault operation (`validUntil` 0). A signed
+  operation can still execute after a failed or unknown fee payment, or after
+  the batch expired. If you prepare the same transfer again, it can execute
+  twice.
 - Sepolia runs the Gloas fork. The latest head that Helios can verify is about
   50 s old. Use the `finalized` block tag for checks that must not fail.
 - Some public endpoints do not work with Helios. The defaults are the ones

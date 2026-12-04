@@ -24,7 +24,10 @@ export function authUrl(lnurl: string, expected?: { base: string; k1: string; ac
     // Preserve case for the checksum decoder: mixed-case Bech32 is invalid.
     const decoded = bech32.decode(lnurl.replace(/^lightning:/i, ""), 4096);
     if (decoded.prefix !== "lnurl") throw new Error();
-    const url = serviceUrl(new TextDecoder("utf-8", { fatal: true }).decode(Uint8Array.from(bech32.fromWords(decoded.words))));
+    const bytes = Uint8Array.from(bech32.fromWords(decoded.words));
+    // The signer parses the original string: refuse bytes that URL parsers read differently.
+    if (bytes.some(byte => byte < 0x21 || byte > 0x7e || byte === 0x5c)) throw new Error();
+    const url = serviceUrl(new TextDecoder().decode(bytes));
     for (const name of ["tag", "k1", "action", "sig", "key"]) {
       if (url.searchParams.getAll(name).length > 1) throw new Error();
     }

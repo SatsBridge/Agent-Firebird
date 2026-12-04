@@ -45,7 +45,7 @@ const safeSchema = z.object({
   safeModules: empty, validators: empty, executors: empty, fallbacks: empty, hooks: empty, attesters: empty,
   attestersThreshold: uint.default(0n).refine(v => v === 0n), setupTransactions: empty,
   payment: uint.refine(v => v === 0n), paymentToken: address, paymentReceiver: address,
-  validAfter: z.number().int().nonnegative().max(2 ** 48 - 1),
+  validAfter: z.literal(0),
   validUntil: z.number().int().nonnegative().max(2 ** 48 - 1),
 });
 export type Safe = z.infer<typeof safeSchema>;
@@ -153,7 +153,7 @@ export function validatePrepared(response: Prepared, safe: Safe, claimedSafe: st
   for (const field of Object.keys(GAS_CAPS) as (keyof typeof GAS_CAPS)[]) {
     require(op[field] <= GAS_CAPS[field], `Gas ceiling exceeded: ${field}.`);
   }
-  require(op.maxPriorityFeePerGas <= op.maxFeePerGas && !same(op.paymaster, zeroAddress), "Invalid fee or paymaster.");
+  require(op.maxPriorityFeePerGas <= op.maxFeePerGas && !same(op.paymaster, zeroAddress) && !same(op.paymaster, op.sender), "Invalid fee or paymaster.");
   require(op.signature.toLowerCase().startsWith(concat([toHex(safe.validAfter, { size: 6 }), toHex(safe.validUntil, { size: 6 })])), "Operation validity prefix mismatch.");
   require(callDataVariants(calls).some(data => same(data, op.callData)), "Operation calldata mismatch.");
   if (op.factory) {

@@ -1,4 +1,4 @@
-import { appendFile, link, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { access, appendFile, link, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
@@ -24,12 +24,20 @@ export type VaultOptions = {
 type Batch = {
   response: Prepared; session: Snapshot; calls: WireCall[]; paymentHash: string;
   feeSat: number; expiresAt: number; attempted: boolean; paid: boolean;
+  signature?: "requested" | "done";
   result?: unknown; inFlight?: Promise<unknown> | undefined;
 };
 const receiptSchema = z.object({ receiptType: z.literal("userOp"), receipt: z.object({
   userOpHash: hash, success: z.boolean(), actualGasUsed: uint, actualGasCost: uint,
   receipt: z.object({ transactionHash: hash, blockNumber: uint }),
 }) });
+
+// A signed operation has no expiry here, whatever happens to its fee payment.
+function replayWarning({ signature }: Batch): string {
+  if (!signature) return "";
+  const lead = signature === "done" ? " The" : " A signature was requested: if it reached the backend, the";
+  return `${lead} signed operation can still execute; preparing the same transfer again risks executing it twice.`;
+}
 
 // Phoenixd reports the invoice lifetime, so compute the absolute deadline from BOLT11.
 export function invoiceDeadline(invoice: string): number {
@@ -92,13 +100,21 @@ export class VaultClient {
     const file = `${this.options.dataDir}/safe.json`;
     const observation = { origin: new URL(this.options.base).origin, instance: this.instance, chainId: 11155111, safe, ownerKey };
     await mkdir(dirname(file), { recursive: true, mode: 0o700 });
-    const temporary = `${file}.${randomUUID()}.tmp`;
-    try {
-      await writeFile(temporary, JSON.stringify(observation), { mode: 0o600, flag: "wx", flush: true });
-      try { await link(temporary, file); } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      }
-    } finally { await rm(temporary, { force: true }); }
+    const absent = await access(file).then(() => false, (error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+      return true;
+    });
+    if (absent) {
+      // Audit first, so that no new pin exists without an entry.
+      await this.audit({ type: "pin.intent", ...observation });
+      const temporary = `${file}.${randomUUID()}.tmp`;
+      try {
+        await writeFile(temporary, JSON.stringify(observation), { mode: 0o600, flag: "wx", flush: true });
+        try { await link(temporary, file); } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        }
+      } finally { await rm(temporary, { force: true }); }
+    }
     // Pins written before the instance setting existed were for `testnet`.
     const pinned = z.object({ origin: z.string(), instance: z.string().default("testnet"), chainId: z.literal(11155111), safe: address, ownerKey: z.string() }).parse(JSON.parse(await readFile(file, "utf8")));
     if (pinned.origin !== observation.origin || pinned.instance !== observation.instance || !same(pinned.safe, safe) || !same(pinned.ownerKey, ownerKey)) throw new VaultError("Stored Safe or owner pin mismatch.");
@@ -134,7 +150,7 @@ export class VaultClient {
   async prepare(calls: WireCall[]) {
     const checked = z.array(wireCall).min(1).max(20).parse(calls);
     // Bound retained state without ever evicting an attempted payment.
-    for (const [key, batch] of this.batches) if (!batch.attempted && !batch.inFlight && batch.expiresAt < Date.now()) this.batches.delete(key);
+    for (const [key, batch] of this.batches) if (!batch.signature && !batch.inFlight && batch.expiresAt < Date.now()) this.batches.delete(key);
     if (this.batches.size >= 128) throw new VaultError("Prepared batch capacity reached. Reconcile outstanding operations or restart after review.");
     const session = await this.session.login();
     refuseSelfCall(checked, session.address);
@@ -183,7 +199,11 @@ export class VaultClient {
     const batch = this.batches.get(k1.replace(/^0x/, "").toLowerCase());
     if (!batch) throw new VaultError("Unknown prepared operation. After a restart, reconcile audit.jsonl, get_outgoing_by_hash and get_receipts before preparing again.");
     if (batch.result) return batch.result;
-    batch.inFlight ??= this.runCommit(batch, waitMs).finally(() => { batch.inFlight = undefined; });
+    batch.inFlight ??= this.runCommit(batch, waitMs).catch((error: unknown) => {
+      if (!batch.signature) throw error;
+      const reason = error instanceof VaultError ? error.message : "Commit failed. Reconcile before preparing again.";
+      throw new VaultError(`${reason}${replayWarning(batch)}`);
+    }).finally(() => { batch.inFlight = undefined; });
     return batch.inFlight;
   }
   private async runCommit(batch: Batch, waitMs: number): Promise<unknown> {
@@ -194,12 +214,14 @@ export class VaultClient {
       const status = await this.phoenixd.getOutgoingByHash(batch.paymentHash);
       if (status.status === "succeeded") batch.paid = true;
       else if (status.status === "pending" || (batch.attempted && status.status === "none")) {
-        return { ...base, status: "payment_unknown", next: "Reconcile get_outgoing_by_hash; no new payment was sent." };
+        return { ...base, status: "payment_unknown", next: `Reconcile get_outgoing_by_hash; no new payment was sent.${replayWarning(batch)}` };
       } else {
         if (Date.now() >= batch.expiresAt) throw new VaultError("Prepared operation expired. Reconcile before preparing again.");
         await this.audit({ ...base, type: "commit.intent", feeSat: batch.feeSat });
         // Sign afresh before every definite unpaid attempt; a restarted backend may have forgotten it.
+        batch.signature ??= "requested";
         await this.phoenixd.lnurlAuth(response.signAccAbstOpK1Lnurl);
+        batch.signature = "done";
         await this.audit({ ...base, type: "commit.payment_intent" });
         batch.attempted = true;
         try {
@@ -213,10 +235,10 @@ export class VaultClient {
             await this.outcome({ ...base, type: "commit.payment_failed" });
             // A definite failure permits a later explicit retry; unknown outcomes never do.
             batch.attempted = false;
-            return { ...base, status: "payment_failed", next: "Payment failed. Retry commit before expiry after reviewing the payment record." };
+            return { ...base, status: "payment_failed", next: `Payment failed. Retry commit before expiry after reviewing the payment record.${replayWarning(batch)}` };
           } else {
             await this.outcome({ ...base, type: "commit.payment_unknown" });
-            return { ...base, status: "payment_unknown", next: "Reconcile get_outgoing_by_hash; funds may have left." };
+            return { ...base, status: "payment_unknown", next: `Reconcile get_outgoing_by_hash; funds may have left.${replayWarning(batch)}` };
           }
         }
         await this.outcome({ ...base, type: "commit.paid" });
@@ -236,7 +258,7 @@ export class VaultClient {
       if (Date.now() >= deadline) break;
       await delay(Math.min(1000, deadline - Date.now()));
     } while (Date.now() <= deadline);
-    return { ...base, status: "pending", next: "Fee paid; EVM result unknown. Call commit or get_receipts again. Do not prepare a replacement blindly." };
+    return { ...base, status: "pending", next: `Fee paid; EVM result unknown. Call commit or get_receipts again. Do not prepare a replacement blindly.${replayWarning(batch)}` };
   }
 }
 

@@ -153,7 +153,7 @@ export function createServer(client: PhoenixdClient, vault?: VaultClient): McpSe
     tool("prepare_batch", "Prepare 1–20 EVM CALLs from the vault. A call to the Safe itself is refused. Verify calldata, Safe and EntryPoint hashes, deployment and fee invoice. Signs only login; does not pay or sign the operation. Values are decimal wei strings.", {
       calls: z.array(wireCall).min(1).max(20),
     }, "write", ({ calls }) => vault.prepare(calls));
-    tool("commit", "Sign and pay a previously verified batch. Spends Lightning funds. An unknown payment or EVM result must be reconciled before preparing a replacement. Idempotent within this MCP process.", {
+    tool("commit", "Sign and pay a previously verified batch. Spends Lightning funds. A signed operation can still execute after payment_failed, payment_unknown, pending or batch expiry; preparing the same transfer again risks executing it twice. An unknown payment or EVM result must be reconciled before preparing a replacement. Idempotent within this MCP process.", {
       accAbstOpK1: challenge, waitMs: z.number().int().min(0).max(60_000).default(30_000),
     }, "spend", ({ accAbstOpK1, waitMs }) => vault.commit(accAbstOpK1, waitMs));
     tool("get_receipts", "Read cached vault UserOperation receipts without a chain rescan. May log in first. Receipts are backend reports, not independently verified chain proofs.", {}, "write", () => vault.receipts());

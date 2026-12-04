@@ -256,6 +256,46 @@ The test backend now builds the login LNURL in the same form.
 
 Verified: unit tests, and a login against a local lnurl2evm testnet3 stack.
 
+## Vault checks before signing, 2026-12-04
+
+Changes after a comparison of the checks that run before a signature:
+
+- A decoded LNURL may contain only the characters 0x21 to 0x7E, without a
+  backslash. Phoenixd parses the original string, and URL parsers do not agree
+  on other characters.
+- The Safe parameter `validAfter` must be 0, which is what the backend sends.
+- The paymaster of an operation cannot be the Safe itself.
+- Before a new Safe and owner key pin is stored, it is written to the audit log
+  (`pin.intent`). If that entry cannot be written, no pin is stored and the
+  login fails. An entry can remain without a pin when the process stops in
+  between or another process stores a pin first.
+- The `commit` description, its unsettled results and its errors after a
+  signature request say that the operation can still execute, so that preparing
+  the same transfer again risks double execution. A signed batch is no longer
+  removed when it expires.
+- A prepared batch that was signed or paid stays in memory until a restart, also
+  after its receipt. After 128 such batches `prepare_batch` is refused. A
+  restart does not settle an unsettled operation: reconcile it first.
+
+### Residual risk: the login signature
+
+The login challenge is 32 bytes that the backend chooses. Phoenixd signs it
+with the key that also signs vault operations, so the signature is usable as a
+Safe owner signature. The client cannot check what the 32 bytes stand for. A
+hostile backend can get such a signature through any vault tool, also one that
+only reads. The backend holds the other Safe key. The login signature limit
+and the `login.intent` audit entry do not prevent this. This is a conclusion
+from the code of the client and the backend; no real signature was made to
+test it. Only the backend can fix it: separate keys or hosts for logins and
+operations, or a login challenge that the client can verify. Until then, do
+not keep significant value in the vault.
+
+Verified on 2026-12-04: unit and MCP tests (249), `npm audit --omit=dev`, and
+the Compose smoke in a separate project, where `vault_status` with an
+unreachable backend failed closed without an audit entry. The recorded live
+operation LNURL and the backend login form pass the new character check. Not
+run: a live vault flow and live E2E.
+
 ## Hardening backlog
 
 Opened 2026-12-03. These items are not done. The [policy engine plan](policy-engine-plan.md)

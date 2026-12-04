@@ -30,6 +30,7 @@ test("MCP discovers, validates and calls all five optional vault tools, and clos
     assert.equal(annotations.readOnlyHint, false, name);
     assert.equal(annotations.destructiveHint, name === "commit", name);
   }
+  assert.match(tools.find(tool => tool.name === "commit").description, /signed operation can still execute.*twice/);
   for (const [name, args] of [["vault_status", {}], ["get_vault_balance", {}], ["prepare_batch", { calls }],
     ["commit", { accAbstOpK1: "ab".repeat(32), waitMs: 0 }], ["get_receipts", {}]]) {
     assert.ok(!(await rpc("tools/call", { name, arguments: args })).result.isError);
