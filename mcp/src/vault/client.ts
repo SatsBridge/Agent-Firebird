@@ -27,6 +27,7 @@ type Batch = {
   signature?: "requested" | "done";
   inFlight?: Promise<unknown> | undefined;
 };
+export type CommitGate = { decisionId?: string; authorize?: () => Promise<void> };
 const COMPLETED = "Operation already completed; it is not signed or paid again. Check get_receipts for the userOpHash from the prepare response, and audit.jsonl; neither is guaranteed to hold the receipt.";
 const receiptSchema = z.object({ receiptType: z.literal("userOp"), receipt: z.object({
   userOpHash: hash, success: z.boolean(), actualGasUsed: uint, actualGasCost: uint,
@@ -221,23 +222,32 @@ export class VaultClient {
         actualGasCostWei: receipt.actualGasCost.toString(), transactionHash: receipt.receipt.transactionHash, blockNumber: receipt.receipt.blockNumber.toString() }];
     });
   }
-  async commit(k1: string, waitMs = 30_000): Promise<unknown> {
+  private find(k1: string): { key: string; batch: Batch } {
     const key = k1.replace(/^0x/, "").toLowerCase();
     if (this.completed.has(key)) throw new VaultError(COMPLETED);
     if (this.dropped.has(key)) throw new VaultError(DROPPED);
     const batch = this.batches.get(key);
     if (!batch) throw new VaultError("Unknown prepared operation. After a restart, reconcile audit.jsonl, get_outgoing_by_hash and get_receipts before preparing again.");
-    batch.inFlight ??= this.runCommit(key, batch, waitMs).catch((error: unknown) => {
+    return { key, batch };
+  }
+  peek(k1: string) {
+    const { feeSat, paymentHash, paid, attempted } = this.find(k1).batch;
+    return { feeSat, paymentHash, paid, attempted };
+  }
+  async commit(k1: string, waitMs = 30_000, gate: CommitGate = {}): Promise<unknown> {
+    const { key, batch } = this.find(k1);
+    batch.inFlight ??= this.runCommit(key, batch, waitMs, gate).catch((error: unknown) => {
       if (!batch.signature) throw error;
       const reason = error instanceof VaultError ? error.message : "Commit failed. Reconcile before preparing again.";
       throw new VaultError(`${reason}${replayWarning(batch)}`);
     }).finally(() => { batch.inFlight = undefined; });
     return batch.inFlight;
   }
-  private async runCommit(key: string, batch: Batch, waitMs: number): Promise<unknown> {
+  private async runCommit(key: string, batch: Batch, waitMs: number, { decisionId, authorize }: CommitGate): Promise<unknown> {
     const { response } = batch;
     validatePrepared(response, batch.session.safe, batch.session.address, batch.calls, this.options.base);
     const base = { accAbstOpK1: response.accAbstOpK1, userOpHash: response.userOpHash, paymentHash: batch.paymentHash };
+    const traced = { ...base, ...(decisionId ? { decision_id: decisionId } : {}) };
     if (!batch.paid) {
       const status = await this.phoenixd.getOutgoingByHash(batch.paymentHash);
       if (status.status === "succeeded") batch.paid = true;
@@ -245,12 +255,14 @@ export class VaultClient {
         return { ...base, status: "payment_unknown", next: `Reconcile get_outgoing_by_hash; no new payment was sent.${replayWarning(batch)}` };
       } else {
         if (Date.now() >= batch.expiresAt) throw new VaultError("Prepared operation expired. Reconcile before preparing again.");
-        await this.audit({ ...base, type: "commit.intent", feeSat: batch.feeSat });
+        await this.audit({ ...traced, type: "commit.intent", feeSat: batch.feeSat });
+        await authorize?.();
         // Sign afresh before every definite unpaid attempt; a restarted backend may have forgotten it.
         batch.signature ??= "requested";
         await this.phoenixd.lnurlAuth(response.signAccAbstOpK1Lnurl);
         batch.signature = "done";
-        await this.audit({ ...base, type: "commit.payment_intent" });
+        await this.audit({ ...traced, type: "commit.payment_intent" });
+        await authorize?.();
         batch.attempted = true;
         try {
           const sent = await this.phoenixd.payInvoice(response.feeInvoiceLn);
@@ -260,16 +272,16 @@ export class VaultClient {
           const after = await this.phoenixd.getOutgoingByHash(batch.paymentHash).catch(() => undefined);
           if (after?.status === "succeeded") batch.paid = true;
           else if (after?.status === "failed" || (after?.status === "none" && error instanceof PaymentFailedError)) {
-            await this.outcome({ ...base, type: "commit.payment_failed" });
+            await this.outcome({ ...traced, type: "commit.payment_failed" });
             // A definite failure permits a later explicit retry; unknown outcomes never do.
             batch.attempted = false;
             return { ...base, status: "payment_failed", next: `Payment failed. Retry commit before expiry after reviewing the payment record.${replayWarning(batch)}` };
           } else {
-            await this.outcome({ ...base, type: "commit.payment_unknown" });
+            await this.outcome({ ...traced, type: "commit.payment_unknown" });
             return { ...base, status: "payment_unknown", next: `Reconcile get_outgoing_by_hash; funds may have left.${replayWarning(batch)}` };
           }
         }
-        await this.outcome({ ...base, type: "commit.paid" });
+        await this.outcome({ ...traced, type: "commit.paid" });
       }
     }
     const deadline = Date.now() + waitMs;
@@ -279,7 +291,7 @@ export class VaultClient {
         if (receipt) {
           const result = { ...base, status: "committed", ...receipt };
           if (receipt.success && this.session.current) this.session.current.deployed = true;
-          await this.outcome({ ...base, type: "commit.receipt", receipt });
+          await this.outcome({ ...traced, type: "commit.receipt", receipt });
           this.completed.add(key);
           this.batches.delete(key);
           return result;

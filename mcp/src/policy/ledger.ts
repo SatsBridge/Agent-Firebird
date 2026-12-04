@@ -1,0 +1,83 @@
+import { randomUUID } from "node:crypto";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { dirname } from "node:path";
+import { z } from "zod";
+
+export const DAY_MS = 86_400_000;
+const sat = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
+const holdSchema = z.object({
+  paymentHash: z.string().regex(/^[0-9a-f]{64}$/),
+  paymentId: z.string().optional(),
+  tool: z.string(),
+  session: z.string(),
+  decisionId: z.string(),
+  sat,
+  status: z.enum(["open", "unknown", "settled"]),
+  at: z.number(),
+  settledAt: z.number().optional(),
+});
+export type Hold = z.infer<typeof holdSchema>;
+
+/** One writer only: the holder of the spend lock. */
+export class Ledger {
+  sessionSat = 0;
+  private queue: Promise<unknown> = Promise.resolve();
+
+  constructor(private readonly file: string, private readonly session: string) {}
+
+  async read(now = Date.now()): Promise<Hold[]> {
+    let text: string;
+    try {
+      text = await readFile(this.file, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw error;
+    }
+    return z.object({ holds: z.array(holdSchema) }).parse(JSON.parse(text)).holds
+      .filter(hold => hold.status !== "settled" || (hold.settledAt ?? hold.at) > now - DAY_MS);
+  }
+
+  change<T>(edit: (holds: Map<string, Hold>) => T): Promise<T> {
+    const result = this.queue.then(async () => {
+      const holds = new Map((await this.read()).map(hold => [hold.paymentHash, hold]));
+      const value = edit(holds);
+      await this.write([...holds.values()]);
+      return value;
+    });
+    this.queue = result.catch(() => {});
+    return result;
+  }
+
+  put(hold: Hold): Promise<void> {
+    return this.change(holds => { holds.set(hold.paymentHash, hold); });
+  }
+
+  restore(paymentHash: string, before: Hold | undefined): Promise<void> {
+    return this.change(holds => {
+      if (before) holds.set(paymentHash, before);
+      else holds.delete(paymentHash);
+    });
+  }
+
+  async settle(paymentHash: string, amount: number | undefined, paymentId?: string): Promise<void> {
+    const added = await this.change(holds => {
+      const hold = holds.get(paymentHash);
+      if (!hold || hold.status === "settled") return undefined;
+      const settled: Hold = { ...hold, status: "settled", sat: amount ?? hold.sat, settledAt: Date.now(), ...(paymentId ? { paymentId } : {}) };
+      holds.set(paymentHash, settled);
+      return settled;
+    });
+    if (added?.session === this.session) this.sessionSat += added.sat;
+  }
+
+  private async write(holds: Hold[]): Promise<void> {
+    await mkdir(dirname(this.file), { recursive: true, mode: 0o700 });
+    const temporary = `${this.file}.${randomUUID()}.tmp`;
+    try {
+      await writeFile(temporary, JSON.stringify({ holds }), { mode: 0o600, flag: "wx", flush: true });
+      await rename(temporary, this.file);
+    } finally {
+      await rm(temporary, { force: true });
+    }
+  }
+}

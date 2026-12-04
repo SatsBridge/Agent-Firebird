@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import { InMemoryTransport } from "@modelcontextprotocol/server";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { createServer } from "../dist/server.js";
+import { openGuard } from "./fixtures/policy.mjs";
 
 const FILES = ["policygate.yaml", "policygate.e2e.yaml"];
 
@@ -13,7 +14,7 @@ async function serverTools(t, vault) {
   let id = 0;
   client.onmessage = message => pending.get(message.id)?.(message);
   await client.start();
-  const handle = serveStdio(() => createServer({}, vault), { transport });
+  const handle = serveStdio(() => createServer({}, vault, openGuard), { transport });
   t.after(() => handle.close());
   const rpc = (method, params) => new Promise((resolve, reject) => {
     const requestId = ++id;

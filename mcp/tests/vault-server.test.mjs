@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { InMemoryTransport } from "@modelcontextprotocol/server";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { createServer } from "../dist/server.js";
+import { openGuard } from "./fixtures/policy.mjs";
 import { VaultError } from "../dist/vault/lnurl.js";
 import { calls } from "./fixtures/vault.mjs";
 
@@ -15,7 +16,7 @@ test("MCP discovers, validates and calls all five optional vault tools, and leav
   const pending = new Map();
   client.onmessage = message => pending.get(message.id)?.(message);
   await client.start();
-  const handle = serveStdio(() => createServer({}, vault), { transport });
+  const handle = serveStdio(() => createServer({}, vault, openGuard), { transport });
   t.after(() => handle.close());
   const rpc = (method, params) => new Promise((resolve, reject) => {
     const requestId = ++id;
@@ -25,7 +26,7 @@ test("MCP discovers, validates and calls all five optional vault tools, and leav
   await rpc("initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test", version: "1" } });
   await client.send({ jsonrpc: "2.0", method: "notifications/initialized" });
   const tools = (await rpc("tools/list", {})).result.tools;
-  assert.equal(tools.length, 21);
+  assert.equal(tools.length, 22);
   for (const { name, annotations } of tools.filter(tool => ["vault_status", "get_vault_balance", "prepare_batch", "commit", "get_receipts"].includes(tool.name))) {
     assert.equal(annotations.readOnlyHint, false, name);
     assert.equal(annotations.destructiveHint, name === "commit", name);

@@ -1,5 +1,6 @@
 import { bech32 } from "bech32";
 
+export const NOT_CONFIGURED = "The vault is not configured. Set SATSBRIDGE_URL and recreate the mcp service.";
 export class VaultError extends Error {}
 
 const LOGIN_EXTRAS = new Map([["_ext_sb_prepare", "no"], ["_ext_sb_type", "userOp"]]);

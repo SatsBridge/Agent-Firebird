@@ -27,6 +27,7 @@ mcp:
     vault_status: {kind: write}
     get_vault_balance: {kind: write}
     get_receipts: {kind: write}
+    get_policy: {kind: read}
     get_info: {kind: read}
     get_balance: {kind: read}
     get_offer: {kind: read}

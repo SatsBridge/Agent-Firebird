@@ -6,6 +6,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/server";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { createServer as createMcpServer } from "../dist/server.js";
 import { PhoenixdClient } from "../dist/phoenixd/client.js";
+import { openGuard } from "./fixtures/policy.mjs";
 
 const lnurl = bech32.encode("lnurl", bech32.toWords(Buffer.from(`https://example.com/login?tag=login&k1=${"ab".repeat(32)}`)), 4096);
 const hash = "ab".repeat(32);
@@ -46,7 +47,7 @@ before(async () => {
   await transport.start();
   handle = serveStdio(() => createMcpServer(new PhoenixdClient(
     `http://127.0.0.1:${backend.address().port}`, "test-password",
-  )), { transport: serverTransport });
+  ), undefined, openGuard), { transport: serverTransport });
   const initialized = await rpc("initialize", {
     protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test", version: "1" },
   });
@@ -89,9 +90,9 @@ const cases = [
 
 const vaultTools = ["vault_status", "get_vault_balance", "prepare_batch", "commit", "get_receipts"];
 
-test("tools/list exposes all 21 tools with hints that match their effect", async () => {
+test("tools/list exposes all 22 tools with hints that match their effect", async () => {
   const { result } = await rpc("tools/list");
-  assert.deepEqual(result.tools.map(t => t.name).sort(), [...cases.map(c => c[0]), ...vaultTools].sort());
+  assert.deepEqual(result.tools.map(t => t.name).sort(), [...cases.map(c => c[0]), ...vaultTools, "get_policy"].sort());
   const kinds = Object.fromEntries([
     ...["pay_invoice", "commit"].map(name => [name, "spend"]),
     ...["create_invoice", "create_offer", ...vaultTools.filter(name => name !== "commit")].map(name => [name, "write"]),
@@ -115,6 +116,8 @@ test("vault tools refuse to run without a configured vault and reach no backend"
   assert.equal(calls.length, 0);
 });
 test("server instructions require approval for spends and treat payee text as data", () => {
+  assert.match(instructions, /operator policy.*get_policy/);
+  assert.doesNotMatch(instructions, /without spending limits/);
   assert.match(instructions, /pay_invoice and commit/);
   assert.match(instructions, /explicit approval/);
   assert.match(instructions, /get_outgoing_by_hash or list_outgoing\) before any retry/);

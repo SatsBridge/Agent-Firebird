@@ -4,6 +4,9 @@ import { httpOptions, startHttp } from "./http.js";
 import { PhoenixdClient } from "./phoenixd/client.js";
 import { vaultFromEnv } from "./vault/client.js";
 import { createServer } from "./server.js";
+import { PagEngine } from "./policy/engine.js";
+import { createGuard } from "./policy/guard.js";
+import { policyPaths } from "./policy/paths.js";
 
 try {
   const password = readFileSync("/run/secrets/phoenixd_password", "utf8").trim();
@@ -11,18 +14,21 @@ try {
   const client = new PhoenixdClient("http://phoenixd:9740", password);
   const vault = vaultFromEnv(client);
   const options = httpOptions(process.env);
+  const { binary, config, stateDir } = policyPaths(process.env);
+  const guard = await createGuard({ engine: new PagEngine({ binary, config }), phoenixd: client, vault, config, stateDir });
   if (options) {
-    const server = await startHttp({ ...options, createServer: activity => createServer(client, vault, activity) });
+    const server = await startHttp({ ...options, createServer: activity => createServer(client, vault, guard, activity) });
     const stop = () => {
       void server.close().finally(() => {
         vault?.close();
+        guard.close();
         process.exit();
       });
     };
     process.once("SIGTERM", stop);
     process.once("SIGINT", stop);
   } else {
-    serveStdio(() => createServer(client, vault), {
+    serveStdio(() => createServer(client, vault, guard), {
       onerror: () => console.error("MCP transport error"),
     });
     // The vault event stream keeps the process alive until it is closed.

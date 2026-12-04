@@ -30,6 +30,8 @@ RUN npm ci --ignore-scripts
 COPY tsconfig.json ./
 COPY src ./src
 RUN npm run build
+# For the tests, which run the real binary.
+COPY --from=policygate /out/policygate /usr/local/bin/policygate
 
 FROM ${NODE_IMAGE} AS deps
 WORKDIR /app

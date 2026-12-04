@@ -4,6 +4,7 @@ import { request as nodeRequest } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
 import { httpOptions, MAX_BODY_BYTES, startHttp } from "../dist/http.js";
 import { createServer } from "../dist/server.js";
+import { openGuard } from "./fixtures/policy.mjs";
 
 const token = "test-token-0123456789";
 const initialize = {
@@ -28,7 +29,7 @@ function fakes() {
 async function start(t, options = {}) {
   const { seen, client, vault } = fakes();
   const server = await startHttp({
-    createServer: activity => createServer(client, vault, activity),
+    createServer: activity => createServer(client, vault, openGuard, activity),
     token, host: "127.0.0.1", port: 0, drainMs: 100, paymentDrainMs: 2000, ...options,
   });
   t.after(() => server.close());
@@ -130,7 +131,7 @@ test("two sessions share the vault, and closing one keeps it open", async t => {
   const [first, second] = [await open(), await open()];
   assert.notEqual(first, second);
   for (const session of [first, second]) {
-    assert.equal((await rpc(session, "tools/list")).result.tools.length, 21);
+    assert.equal((await rpc(session, "tools/list")).result.tools.length, 22);
     assert.match((await call(session, "get_balance")).result.content[0].text, /"balanceSat":7/);
   }
   const stream = await send(undefined, { session: first, method: "GET" });
@@ -178,7 +179,7 @@ test("requests of the 2026-07-28 revision are served without a session", async t
     "io.modelcontextprotocol/clientCapabilities": {},
   } } }, { headers: { "mcp-protocol-version": "2026-07-28", "mcp-method": "tools/list" } });
   assert.equal(response.status, 200);
-  assert.equal(message(await response.text()).result.tools.length, 21);
+  assert.equal(message(await response.text()).result.tools.length, 22);
 });
 
 test("shutdown waits for a payment in progress and delivers its result", async t => {
