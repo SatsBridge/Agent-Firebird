@@ -9,6 +9,8 @@
 # mcp       - Phoenixd tools and optional LNURL vault tools over MCP HTTP.
 #             Joins both networks; holds the Phoenixd API password and its
 #             own bearer token.
+# claude    - Claude Code as the agent (profile `agent`). Reaches only `mcp`
+#             (network `agent`) and the Internet. Not on the host.
 #
 # The wallet and light client are on separate networks. All APIs are
 # published on loopback only.
@@ -25,7 +27,8 @@ services:
     environment:
       # Port publishing needs a listener on all container addresses.
       MCP_HTTP_HOST: 0.0.0.0
-      MCP_ALLOWED_HOSTS: "127.0.0.1:${MCP_LISTEN_PORT:-8790},localhost:${MCP_LISTEN_PORT:-8790}"
+      # `mcp:8790` is the address of the `claude` service.
+      MCP_ALLOWED_HOSTS: "127.0.0.1:${MCP_LISTEN_PORT:-8790},localhost:${MCP_LISTEN_PORT:-8790},mcp:8790"
       SATSBRIDGE_URL: ${SATSBRIDGE_URL:-}
       SATSBRIDGE_INSTANCE: ${SATSBRIDGE_INSTANCE:-sepolia}
       SATSBRIDGE_SAFE_ADDRESS: ${SATSBRIDGE_SAFE_ADDRESS:-}
@@ -66,6 +69,40 @@ services:
     networks:
       - lightning
       - evm
+      - agent
+
+  # Claude Code, run in the stack instead of on the host:
+  #   docker compose run --rm claude
+  # The `firebird` MCP server and its token come from the image and the
+  # secret. The credential is secrets/claude_credential
+  # (scripts/init-secrets.sh --claude).
+  claude:
+    profiles: [agent]
+    build:
+      context: ./claude
+    image: agent-firebird-claude:2.1.336
+    init: true
+    stdin_open: true
+    tty: true
+    depends_on:
+      mcp:
+        condition: service_healthy
+    secrets:
+      - mcp_auth_token
+      - claude_credential
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      # Settings, sessions and history of Claude Code.
+      - claude_home:/home/node
+      - claude_workspace:/workspace
+    networks:
+      - agent
 
   phoenixd:
     # Built from the SatsBridge fork (phoenixd/Dockerfile pins the commit).
@@ -268,6 +305,8 @@ services:
       - /data/policy:uid=1000,gid=1000,mode=0700
 
 volumes:
+  claude_home:
+  claude_workspace:
   vault_data:
   phoenixd_testnet_data:
   helios_sepolia_data:
@@ -277,6 +316,8 @@ volumes:
 # cannot be used: compose copies them into the container, and both services
 # have a read-only root filesystem. File secrets are bind mounts.
 secrets:
+  claude_credential:
+    file: ./secrets/claude_credential
   eth_wallet_key:
     file: ./secrets/eth_wallet_key
   mcp_auth_token:
@@ -296,6 +337,8 @@ secrets:
     file: ./secrets/phoenixd_peer_password_limited
 
 networks:
+  # mcp and claude. Has Internet access: Claude Code calls the Anthropic API.
+  agent:
   lightning:
   evm:
   upstream:

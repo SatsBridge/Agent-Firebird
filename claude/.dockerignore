@@ -1,0 +1,7 @@
+*
+!package.json
+!package-lock.json
+!managed-mcp.json
+!CLAUDE.md
+!mcp-headers.sh
+!entrypoint.sh

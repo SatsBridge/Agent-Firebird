@@ -1,0 +1,8 @@
+{
+  "name": "agent-firebird-claude",
+  "private": true,
+  "description": "Pins the Claude Code version of the claude service.",
+  "dependencies": {
+    "@anthropic-ai/claude-code": "2.1.336"
+  }
+}

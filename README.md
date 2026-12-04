@@ -116,8 +116,9 @@ delete `secrets/mcp_auth_token`, run `scripts/init-secrets.sh`, recreate `mcp`
 One process serves all sessions. They share the Phoenixd client and the vault,
 so a batch that one session prepared can be committed from another. Limits:
 
-- `Host` must be `127.0.0.1:<port>` or `localhost:<port>`; an `Origin` header,
-  if present, must be a loopback origin.
+- `Host` must be `127.0.0.1:<port>`, `localhost:<port>` or `mcp:8790` (the
+  [`claude` service](#claude-code-in-the-stack)); an `Origin` header, if
+  present, must be a loopback origin.
 - A request body is at most 1 MiB.
 - At most 16 sessions are open. A session with no request for 30 minutes is
   closed.
@@ -132,6 +133,35 @@ Docker and the secrets, run it as an OS user that is not in the `docker` group
 and cannot read this checkout's `secrets/` directory (mode `0700`). Give that
 user a copy of the token and nothing else. This is a change on the host that
 the operator makes; the stack does not do it.
+
+### Claude Code in the stack
+
+The `claude` service (profile `agent`) runs Claude Code in a container, so the
+agent does not run on the host. It is on the network `agent` with `mcp` only:
+it has no route to phoenixd or Helios, no host folders and no Docker socket.
+
+| Item | Value |
+|---|---|
+| Image | `claude/Dockerfile`, `@anthropic-ai/claude-code` pinned in `claude/package-lock.json` |
+| MCP server | `firebird` at `http://mcp:8790/mcp`, set in `/etc/claude-code/managed-mcp.json`. Other MCP servers cannot be added. |
+| MCP token | `secrets/mcp_auth_token`, read by a `headersHelper` on each connection. It is not in the configuration. |
+| Anthropic credential | `secrets/claude_credential`: an API key or an OAuth token from `claude setup-token` |
+| Instructions | `/etc/claude-code/CLAUDE.md` (testnet, policy refusals are final, reconcile unknown payments) |
+| Volumes | `claude_home` (`/home/node`: settings, sessions), `claude_workspace` (`/workspace`) |
+
+```bash
+# Once: store the credential. The prompt does not show it.
+scripts/init-secrets.sh --claude
+# Start the stack, then the agent in this terminal.
+docker compose up -d
+docker compose run --rm claude
+# One prompt, no session:
+docker compose run --rm claude -p "Show the policy and the balance"
+```
+
+Claude Code asks before each tool call, as on the host. The MCP server asks
+again for spends above the [approval](mcp/README.md#approval) limits. The
+container has Internet access for the Anthropic API.
 
 ### Connect over stdio
 

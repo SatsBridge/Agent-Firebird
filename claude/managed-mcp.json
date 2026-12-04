@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "firebird": {
+      "type": "http",
+      "url": "http://mcp:8790/mcp",
+      "headersHelper": "/usr/local/bin/firebird-mcp-headers"
+    }
+  }
+}

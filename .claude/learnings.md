@@ -83,3 +83,21 @@
 - Tuning limits needs a log of normal sessions; a few smoke calls do not do it.
 - `docker inspect` shows container arguments, including passwords passed there.
   Filter the format (`--format`) to the fields you need.
+
+## 2026-12-04 - phoenixd fork bump (41596e0) and claude service
+- lnurl2evm vault stream: open it with `?prepare=no` (as the MCP does), else
+  the vault waits for a second signature after the login. In its events,
+  `prepareLogin.counterpartyAddress` is the wallet's own owner address; the
+  service owner is the other owner in `accAbstParams`. `saltNonce` and
+  `threshold` come as BigInt JSON (`"0n"`).
+- One seed in several phoenixd instances at once fights for the LSP
+  connection. Comparison wallets with one seed run one after the other.
+- The `firebird` branch includes upstream "Back to SNAPSHOT": the fork shows
+  `0.9.4-SNAPSHOT-<sha7>`, the code is v0.9.3.
+- A root container that writes into a host bind dir leaves root-owned files.
+  Set owner and mode inside the container (seed backups).
+- Claude Code 2.1.336 in a container: `/etc/claude-code/managed-mcp.json` with
+  `headersHelper` works; `claude mcp list` checks the server without an
+  Anthropic credential.
+- A direct phoenixd payment that skips the MCP policy (after a policy refusal)
+  is blocked by the auto-mode classifier. Ask the user; do not go around it.

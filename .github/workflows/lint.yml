@@ -87,6 +87,8 @@ jobs:
           docker compose --env-file .env.example --profile e2e config --quiet
           HELIOS_EXECUTION_RPC=https://ci.invalid scripts/init-secrets.sh --eth-wallet
           docker compose --env-file .env.example --profile vault-test config --quiet
+          echo sk-ant-ci-placeholder | scripts/init-secrets.sh --claude
+          docker compose --env-file .env.example --profile agent config --quiet
 
       - name: MCP build and tests
         run: |
