@@ -3,9 +3,10 @@ import { plainText } from "../server.js";
 import type { Mode, Policy } from "../policy/engine.js";
 import { VaultError } from "../vault/lnurl.js";
 import type { VaultClient } from "../vault/client.js";
-import { committed, type State, type Tick } from "./journal.js";
+import { deadlineClosed, goalReached } from "./goal.js";
+import { committed, ratePaused, type State, type Tick } from "./journal.js";
 import { blockedBy, planError, type Loaded, type Mandate } from "./mandate.js";
-import { assumed, outlook, type Assume, type Limits, type OutlookInput } from "./outlook.js";
+import { assumed, outlook, type Assume, type Limits, type OutlookInput, type Pause } from "./outlook.js";
 
 const LISTED = 20;
 const iso = (at: number | undefined) => at ? new Date(at).toISOString() : undefined;
@@ -14,13 +15,22 @@ export function tickView({ at, reason, ...tick }: Tick) {
   return { at: new Date(at).toISOString(), ...tick, ...(reason === undefined ? {} : { reason_data: plainText(reason) }) };
 }
 
-function pauses(state: State, mandate: Mandate | undefined, now: number): string[] {
+/** The pause of a goal that only a person lifts. A reached goal has none. */
+function goalPause(state: State, mandate: Mandate | undefined, mode: Mode, now: number): Pause | undefined {
+  const goal = mandate?.goal;
+  if (!goal || goalReached(goal, state.mandates[mandate.id], mode)) return undefined;
+  if (deadlineClosed(goal, now)) return { code: "deadline", since: goal.deadline };
+  return ratePaused(state, mandate) ? { code: "rate", since: new Date(state.price!.since).toISOString() } : undefined;
+}
+
+function pauses(state: State, mandate: Mandate | undefined, now: number, goal: Pause | undefined): string[] {
   return [
     ...(state.paused.agent === undefined ? [] : ["agent"]),
     ...(state.paused.failures === undefined ? [] : ["failures"]),
     ...(mandate?.enabled === false ? ["mandate"] : []),
     ...(mandate && blockedBy({ ...mandate, enabled: true }, now) === "expired" ? ["expired"] : []),
     ...(state.ticks.some(tick => tick.outcome === "unknown") ? ["unknown"] : []),
+    ...(goal ? [goal.code] : []),
   ];
 }
 
@@ -45,13 +55,14 @@ export type Facts = {
   policy: Policy | undefined; limits: () => Promise<unknown>; assume?: Assume;
 };
 
-async function goalOf({ state, mode, now, policy, limits, assume }: Facts, mandate: Mandate | undefined, budgetLeft: bigint) {
+async function goalOf({ state, mode, now, policy, limits, assume }: Facts, mandate: Mandate | undefined, budgetLeft: bigint, pause: Pause | undefined) {
   const goal = mandate?.goal;
   const plan = state?.plan;
   if (!goal || !plan) return {};
   const input: OutlookInput = {
     mandate: { ...mandate, goal }, plan, account: state.mandates[mandate.id], mode, now, budgetLeft,
     ticks: state.ticks, lastTickAt: state.lastTickAt, policy, limits: await limits().catch(() => undefined) as Limits | undefined,
+    ...(pause ? { pause } : {}),
   };
   return { goal: { ...outlook(input), ...(assume && Object.keys(assume).length ? { assumed: assumed(input, assume) } : {}) } };
 }
@@ -68,18 +79,26 @@ export async function buildReport(facts: Facts) {
   const used = mode === "paper" ? BigInt(account?.paper ?? 0) : held;
   const remaining = plan && BigInt(plan.budget) > used ? BigInt(plan.budget) - used : 0n;
   const outside = plan && mandate ? planError(plan, mandate) : undefined;
-  const paused = pauses(state, mandate, now);
+  const pause = goalPause(state, mandate, mode, now);
+  const paused = pauses(state, mandate, now, pause);
   const next = account?.nextEligibleAt;
-  const status = paused.length ? "paused"
+  const reached = !!mandate?.goal && goalReached(mandate.goal, account, mode);
+  // A goal buys a budget remainder too.
+  const least = mandate?.goal ? 1n : BigInt(plan?.amountIn ?? 0);
+  const goalView = await goalOf(facts, mandate, remaining, pause);
+  // Reverts that are not final cover the rest of the goal: the tick waits for them.
+  const covered = !reached && goalView.goal?.need === "0";
+  const status = reached ? "done"
+    : paused.length ? "paused"
     : !mandate || !plan || outside ? "off"
     : state.ticks.some(tick => tick.outcome === "open") ? "open"
-    : remaining < BigInt(plan.amountIn) ? "done"
-    : next && now < next ? "waiting" : "ready";
+    : remaining < least ? "done"
+    : covered || (next && now < next) ? "waiting" : "ready";
   return {
     ...head, state: status, paused,
     ...(plan ? { plan, remaining: String(remaining) } : {}),
     ...(outside ? { plan_error: outside } : {}),
-    ...await goalOf(facts, mandate, remaining),
+    ...goalView,
     lastTickAt: iso(state.lastTickAt), nextEligibleAt: iso(next),
     spent: String(spent), reserved: String(held - spent), paperSpent: account?.paper ?? "0",
     buys: account?.buys ?? 0, guaranteedOut: account?.guaranteedOut ?? "0",

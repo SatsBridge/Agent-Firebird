@@ -135,3 +135,13 @@ test("the caps of the policy are those of the asset, whatever the case of its ke
   assert.deepEqual(capsOf({ mcp: { evm: { assets: { [USDC]: { max_batch: "5", max_daily: "9" } } } } }, USDC), { maxBatch: 5n });
   assert.deepEqual(capsOf(undefined, USDC), {});
 });
+
+test("what is held may still arrive, so it is not bought again and is not progress", () => {
+  const held = { amountIn: 13_000_000n, minimumOut: 150_000_000_000_000n };
+  const spend = estimate(input({ held }));
+  assert.deepEqual([spend.progress, spend.need, spend.reached, spend.pace.amountIn], [0n, 1_000_000n, false, 1_000_000n]);
+  const receive = estimate(input({ goal: { kind: "receive", amount: "200000000000000" }, held }));
+  assert.deepEqual([receive.progress, receive.need], [0n, 2_500_000n]);
+  assert.equal(estimate(input({ goal: { amount: "13000000" }, held })).pace.amountIn, 0n);
+  assert.equal(estimate(input({ mode: "paper", held })).need, 14_000_000n);
+});

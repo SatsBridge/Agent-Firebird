@@ -182,7 +182,9 @@ goal:
 ```
 
 Progress counts confirmed purchases under the mandate `id`: the amount spent,
-or for `receive` the sum of their `minimumOut`. To extend, raise `valid_until`
+or for `receive` the sum of their `minimumOut`. A revert that is not final is
+no progress, but it can still turn into a purchase, so its amount is not
+bought again (`held`); while it covers the rest, the tick skips `goal_held`. To extend, raise `valid_until`
 and `deadline` and keep the `id`; a new `id` starts a new budget and progress.
 
 With a plan, `strategy_report` has a `goal` block: progress and what remains,

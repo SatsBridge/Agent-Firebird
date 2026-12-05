@@ -2,7 +2,7 @@
 // purchase. It reads nothing and writes nothing; it never widens the mandate.
 import { getAddress } from "viem";
 import type { Mode, Policy } from "../policy/engine.js";
-import type { Account } from "./journal.js";
+import type { Account, Held } from "./journal.js";
 import type { Goal, Mandate, Plan } from "./mandate.js";
 
 const MINUTE = 60_000;
@@ -19,7 +19,7 @@ export type Estimate = {
 };
 export type Input = {
   mandate: Mandate & { goal: Goal }; plan: Plan; account: Account | undefined; mode: Mode;
-  now: number; firstAt: number; caps: Caps; budgetLeft: bigint;
+  now: number; firstAt: number; caps: Caps; budgetLeft: bigint; held?: Held;
 };
 
 const min = (a: bigint, b: bigint) => a < b ? a : b;
@@ -59,7 +59,7 @@ function capOf(mandate: Mandate, caps: Caps, base: bigint): { cap: bigint; by: C
   return { cap: max(cap, base), by };
 }
 
-export function estimate({ mandate, plan, account, mode, now, firstAt, caps, budgetLeft }: Input): Estimate {
+export function estimate({ mandate, plan, account, mode, now, firstAt, caps, budgetLeft, held }: Input): Estimate {
   const { goal } = mandate;
   const base = BigInt(plan.amountIn);
   const deadline = Date.parse(goal.deadline), validUntil = Date.parse(mandate.valid_until);
@@ -67,7 +67,9 @@ export function estimate({ mandate, plan, account, mode, now, firstAt, caps, bud
   const horizon = late ? validUntil : Math.min(deadline, validUntil);
 
   const progress = progressOf(goal, account, mode);
-  const left = progress === undefined ? undefined : max(BigInt(goal.amount) - progress, 0n);
+  // What may still arrive is no progress, yet buying it again could pass the goal.
+  const pending = mode === "paper" ? 0n : (goal.kind === "spend" ? held?.amountIn : held?.minimumOut) ?? 0n;
+  const left = progress === undefined ? undefined : max(BigInt(goal.amount) - progress - pending, 0n);
   // Receive: no more input than the worst price that the mandate allows.
   const need = left === undefined || goal.kind === "spend" ? left : ceilDiv(left * BigInt(mandate.min_rate.in), BigInt(mandate.min_rate.out));
 

@@ -1,13 +1,14 @@
 // The DCA: one purchase of a fixed amount per interval, inside the mandate.
 // One object per process. A purchase goes through the guard like one by hand,
 // and a tick that is not settled blocks the next one; it is never signed again.
-import { loadPolicy, toolMode, type Mode } from "../policy/engine.js";
+import { loadPolicy, toolMode, type Mode, type Policy } from "../policy/engine.js";
 import { PolicyDenied, type Guard, type PaperResult } from "../policy/guard.js";
 import type { PhoenixdClient } from "../phoenixd/client.js";
 import type { VaultClient } from "../vault/client.js";
 import { VaultError } from "../vault/lnurl.js";
-import { close, committed, Journal, mandateOf, type State, type Tick } from "./journal.js";
-import { blockedBy, loadMandate, meetsRate, planError, planSchema, type Loaded, type Mandate, type Plan } from "./mandate.js";
+import { capsOf, deadlineClosed, estimate, goalReached, type Sizing } from "./goal.js";
+import { close, committed, Journal, heldReverts, mandateOf, ratePaused, refusedByPrice, type Account, type Held, type State, type Tick } from "./journal.js";
+import { blockedBy, loadMandate, meetsRate, planError, planSchema, type Goal, type Loaded, type Mandate, type Plan } from "./mandate.js";
 import type { Assume } from "./outlook.js";
 import { buildReport, tickView, type Report } from "./report.js";
 
@@ -18,7 +19,7 @@ const WAIT_MS = 30_000;
 const PAUSE_NOTE = "Paused. A payment that has already started is not cancelled.";
 
 export type Skip = "busy" | "state_unreadable" | "spend_lock" | "off" | "mandate_invalid" | "disabled" | "expired"
-  | "no_plan" | "plan_outside_mandate" | "paused" | "open_tick" | "too_early" | "budget";
+  | "no_plan" | "plan_outside_mandate" | "paused" | "open_tick" | "too_early" | "budget" | "goal_reached" | "goal_held" | "deadline";
 type TickView = ReturnType<typeof tickView>;
 export type TickResult =
   | { status: "skipped"; reason: Skip; settled: TickView[] }
@@ -38,7 +39,8 @@ export type DcaOptions = {
 /** What the chain says about an operation, as `commit` and `get_receipts` return it. */
 type Receipt = { success?: boolean; verified?: unknown; finalized?: boolean; transactionHash?: string };
 type Prepared = Awaited<ReturnType<VaultClient["prepareSwap"]>>;
-type Purchase = { plan: Plan; mandate: Mandate; mode: Mode };
+/** What one tick buys. It is chosen once and not computed again. */
+type Purchase = { plan: Plan; mandate: Mandate; mode: Mode; amountIn: string; intervalMinutes: number; sizing?: Sizing };
 
 const refuse = (code: string, reason: string) => new PolicyDenied(code, "strategy", reason);
 const isPaper = (result: unknown): result is PaperResult => (result as Partial<PaperResult> | undefined)?.paper === true;
@@ -62,7 +64,7 @@ function tickOf(state: State, userOpHash: string): Tick {
 }
 
 /** Why the mandate of now does not allow a purchase that was started under `before`. */
-function veto(state: State, loaded: Loaded, { plan, mandate: before }: Purchase, minimumOut: string, now: number): string | undefined {
+function veto(state: State, loaded: Loaded, { plan, mandate: before, amountIn, intervalMinutes }: Purchase, minimumOut: string, now: number): string | undefined {
   if (state.paused.agent !== undefined || state.paused.failures !== undefined) return "paused";
   if (loaded.status !== "ok") return loaded.status === "off" ? "off" : "mandate_invalid";
   const { mandate } = loaded;
@@ -71,7 +73,11 @@ function veto(state: State, loaded: Loaded, { plan, mandate: before }: Purchase,
   if (mandate.id !== before.id || mandate.token_in !== before.token_in || mandate.token_out !== before.token_out) return "mandate_changed";
   if (JSON.stringify(state.plan) !== JSON.stringify(plan)) return "plan_changed";
   if (planError(plan, mandate)) return "plan_outside_mandate";
-  return meetsRate(mandate, BigInt(plan.amountIn), BigInt(minimumOut)) ? undefined : "rate_below_mandate";
+  if (JSON.stringify(mandate.goal) !== JSON.stringify(before.goal)) return "goal_changed";
+  if (mandate.goal && deadlineClosed(mandate.goal, now)) return "deadline";
+  if (BigInt(amountIn) > BigInt(mandate.max_amount)) return "amount_above_mandate";
+  if (intervalMinutes < mandate.min_interval_minutes) return "interval_below_mandate";
+  return meetsRate(mandate, BigInt(amountIn), BigInt(minimumOut)) ? undefined : "rate_below_mandate";
 }
 
 /** Settles a tick by its receipt, if that receipt counts under `confirm`. */
@@ -128,12 +134,23 @@ export class Dca {
     const { plan } = state;
     if (!plan) return "no_plan";
     if (planError(plan, mandate)) return "plan_outside_mandate";
-    if (state.paused.agent !== undefined || state.paused.failures !== undefined) return "paused";
+    if (state.paused.agent !== undefined || state.paused.failures !== undefined || ratePaused(state, mandate)) return "paused";
     if (openTick(state)) return "open_tick";
-    if (this.now() < (state.mandates[mandate.id]?.nextEligibleAt ?? 0)) return "too_early";
-    const mode = await this.commitMode();
-    if (used(state, mandate.id, mode) + BigInt(plan.amountIn) > BigInt(plan.budget)) return "budget";
-    return { plan, mandate, mode };
+    const policy = await loadPolicy(this.options.config);
+    const mode = toolMode(policy, "commit");
+    const { goal } = mandate;
+    const account = state.mandates[mandate.id];
+    if (goal && goalReached(goal, account, mode)) return "goal_reached";
+    if (goal && deadlineClosed(goal, this.now())) return "deadline";
+    if (this.now() < (account?.nextEligibleAt ?? 0)) return "too_early";
+    const left = BigInt(plan.budget) - used(state, mandate.id, mode);
+    if (!goal) {
+      return left < BigInt(plan.amountIn) ? "budget" : { plan, mandate, mode, amountIn: plan.amountIn, intervalMinutes: plan.intervalMinutes };
+    }
+    if (left <= 0n) return "budget";
+    const purchase = sized({ mandate: { ...mandate, goal }, plan, account, mode, policy, now: this.now(), left, held: heldReverts(state.ticks, mandate.id) });
+    // Nothing to buy while reverts that are not final cover the rest of the goal.
+    return purchase.amountIn === "0" ? "goal_held" : purchase;
   }
 
   private async commitMode(): Promise<Mode> {
@@ -143,14 +160,16 @@ export class Dca {
   private async buy(tools: string[], purchase: Purchase): Promise<Tick> {
     const { vault, guard, mandateDir } = this.options;
     const { plan, mandate } = purchase;
-    const base = () => ({ at: this.now(), mandateId: mandate.id, mode: purchase.mode, amountIn: plan.amountIn });
+    const { amountIn, intervalMinutes, sizing } = purchase;
+    const chosen = sizing === undefined ? {} : { baseAmount: plan.amountIn, intervalMinutes, sizing };
+    const base = () => ({ at: this.now(), mandateId: mandate.id, mode: purchase.mode, amountIn, ...chosen });
     const record = (tick: Omit<Tick, "at" | "mandateId" | "mode" | "amountIn">) => this.journal.change(state => {
       const next: Tick = { ...base(), ...tick };
       state.ticks.push(next);
       return next;
     });
     // The slot is taken before anything is asked: a refusal does not give it back.
-    await this.journal.change(state => { mandateOf(state, mandate.id).nextEligibleAt = this.now() + plan.intervalMinutes * 60_000; });
+    await this.journal.change(state => { mandateOf(state, mandate.id).nextEligibleAt = this.now() + intervalMinutes * 60_000; });
     const paper = () => this.journal.change(state => {
       const next: Tick = { ...base(), mode: "paper", outcome: "open" };
       state.ticks.push(next);
@@ -160,13 +179,15 @@ export class Dca {
 
     let prepared: Prepared;
     try {
-      const request = { tokenIn: mandate.token_in, tokenOut: mandate.token_out, amountIn: plan.amountIn };
+      const request = { tokenIn: mandate.token_in, tokenOut: mandate.token_out, amountIn };
       const result = await guard.run({ tool: "prepare_swap", kind: "write", args: request, tools },
         ({ plan: swap }) => vault.prepareSwap(swap!, "strategy"));
       if (isPaper(result)) return await paper();
       prepared = result as Prepared;
     } catch (error) {
-      return record({ outcome: "refused", code: codeOf(error, "prepare_failed"), reason: reasonOf(error) });
+      const code = codeOf(error, "prepare_failed");
+      await this.journal.change(state => refusedByPrice(state, mandate, code, this.now()));
+      return record({ outcome: "refused", code, reason: reasonOf(error) });
     }
 
     const { accAbstOpK1, userOpHash, expectedOut, minimumOut } = prepared;
@@ -177,9 +198,12 @@ export class Dca {
     const reserved = await this.journal.change(state => {
       state.safe = safe;
       const code = veto(state, loaded, purchase, minimumOut, this.now())
-        ?? (used(state, mandate.id, purchase.mode) + BigInt(plan.amountIn) > BigInt(plan.budget) ? "budget" : undefined);
+        ?? (used(state, mandate.id, purchase.mode) + BigInt(amountIn) > BigInt(plan.budget) ? "budget" : undefined);
       const next: Tick = { ...base(), ...operation, ...(code ? { outcome: "refused", code } : { outcome: "open" }) };
       state.ticks.push(next);
+      // Only a purchase that passed both floors ends a series of refusals by price.
+      if (!code) delete state.price;
+      else if (loaded.status === "ok") refusedByPrice(state, loaded.mandate, code, this.now());
       return next;
     });
     return reserved.outcome === "open" ? this.commit(tools, purchase, accAbstOpK1, reserved) : reserved;
@@ -222,9 +246,9 @@ export class Dca {
             // In one change with the pause: whichever is stored first wins.
             beforePayment: async () => {
               await this.journal.change(state => {
-                if (state.paused.agent !== undefined || state.paused.failures !== undefined) {
-                  throw vetoed = refuse("paused", "The rules changed during the tick.");
-                }
+                const code = state.paused.agent !== undefined || state.paused.failures !== undefined ? "paused"
+                  : mandate.goal && deadlineClosed(mandate.goal, this.now()) ? "deadline" : undefined;
+                if (code) throw vetoed = refuse(code, "The rules changed during the tick.");
                 tickOf(state, userOpHash!).paymentStarted = true;
               });
             },
@@ -328,6 +352,7 @@ export class Dca {
     await this.write(state => {
       if (state.paused.failures !== undefined) state.failures = 0;
       state.paused = {};
+      delete state.price;
     });
     return this.report();
   }
@@ -349,6 +374,14 @@ export class Dca {
     if (!await this.journal.read().catch(() => undefined)) throw refuse("state_unreadable", "The strategy journal cannot be read.");
     await this.journal.change(edit);
   }
+}
+
+type Sized = { mandate: Mandate & { goal: Goal }; plan: Plan; account: Account | undefined; mode: Mode; policy: Policy | undefined; now: number; left: bigint; held: Held };
+
+/** The purchase of this slot under a goal. */
+function sized({ mandate, plan, account, mode, policy, now, left, held }: Sized): Purchase {
+  const { pace } = estimate({ mandate, plan, account, mode, now, firstAt: now, caps: capsOf(policy, mandate.token_in), budgetLeft: left, held });
+  return { plan, mandate, mode, amountIn: String(pace.amountIn), intervalMinutes: pace.intervalMinutes, sizing: pace.sizing };
 }
 
 const skipped = (reason: Skip, settled: TickView[] = []): TickResult => ({ status: "skipped", reason, settled });

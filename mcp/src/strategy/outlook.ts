@@ -2,7 +2,7 @@
 // what a person could change. It is an estimate, never a permission.
 import type { Mode, Policy } from "../policy/engine.js";
 import { capsOf, estimate, stepMinutes, type Estimate } from "./goal.js";
-import { PRICE_CODES, type Account, type Tick } from "./journal.js";
+import { heldReverts, PRICE_CODES, type Account, type Tick } from "./journal.js";
 import { planError, type Goal, type Mandate, type Plan } from "./mandate.js";
 
 const MINUTE = 60_000;
@@ -64,7 +64,9 @@ export function outlook(input: OutlookInput) {
   const every = goal.tick_every_minutes;
   const firstAt = Math.max(now, account?.nextEligibleAt ?? 0) + every * MINUTE;
   const caps = capsOf(policy, mandate.token_in);
-  const common = { mandate, plan, account, mode, now, firstAt, caps, budgetLeft };
+  const held = heldReverts(input.ticks, mandate.id);
+  const pending = mode === "paper" ? 0n : goal.kind === "spend" ? held.amountIn : held.minimumOut;
+  const common = { mandate, plan, account, mode, now, firstAt, caps, budgetLeft, held };
   const found = estimate(common);
   const shortest = estimate({ ...common, plan: { ...plan, intervalMinutes: mandate.min_interval_minutes } });
   const { need, reached, slots, pace, horizon } = found;
@@ -125,6 +127,7 @@ export function outlook(input: OutlookInput) {
     kind: goal.kind, amount: goal.amount, deadline: goal.deadline, priority: goal.priority,
     progress: text(found.progress),
     remaining: text(found.progress === undefined ? undefined : BigInt(goal.amount) > found.progress ? BigInt(goal.amount) - found.progress : 0n),
+    ...(pending > 0n ? { held: String(pending) } : {}),
     need: text(need), reached,
     base: intervals,
     next: { amountIn: String(pace.amountIn), intervalMinutes: pace.intervalMinutes, sizing: pace.sizing, ...(pace.cappedBy ? { cappedBy: pace.cappedBy } : {}) },
