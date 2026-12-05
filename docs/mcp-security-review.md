@@ -496,6 +496,16 @@ Verified on 2026-12-05 before the commit:
   `0x74783a583c5a2f22e843535f172ffe010efe62bf506224c59b0b10e8e309b821` and
   `0x7ae4c69df7a8a9c12e5946442c967d390745fe305234fc25fc57ce9b0a1c432c`.
 
+## Release of the spend lock, 2026-12-05
+
+The crash tests could fail with `spend_lock`: releasing the lock returned
+before its holder had exited, and a caller could not wait for that. `release`
+now resolves when the file is free; both commands and the shutdown wait for it.
+
+Verified before the commit: 724 pass, 7 skipped in the Docker test stage, six
+runs in a row; 701 pass, 30 skipped on the host. The running `mcp` was rebuilt,
+stopped and started again.
+
 ## Chain checks of the vault, 2026-12-04
 
 The vault now reads the Safe state and the deployment through Helios before

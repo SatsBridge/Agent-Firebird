@@ -46,6 +46,7 @@ Use Node 24. The test command compiles TypeScript, then runs
 | `tests/client-config.test.mjs`, `tests/connect-stdio.test.mjs` | The verdict on a client's `firebird` entry without its secrets, and `scripts/connect-stdio.sh` with fake `docker` and clients. The script tests need bash and are skipped in the Docker test stage. |
 | `tests/funding.test.mjs` | The minimum deposit and the warnings of a receiving invoice, with a fake Phoenixd. |
 | `tests/tokens.test.mjs`, `tests/vault-holdings.test.mjs` | The token registry and `get_vault_balance`: one block, the set of tokens, error rows, a hanging token, a broken registry and no read of `symbol`. |
+| `tests/policy-lock.test.mjs` | The spend lock: one holder, and `release` resolves once the file is free. |
 | `tests/policy-config.test.mjs` | Both policy files name every registered tool. |
 | `tests/policy-binary.test.mjs` | The real `policygate` behind the real server. |
 

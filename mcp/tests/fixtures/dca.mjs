@@ -52,7 +52,10 @@ export async function world(t, { mode, mandate = {}, plan = PLAN, chainUp = true
   if (mandate !== null) await w.mandate(mandate);
 
   /** One process: its own clients, guard and strategy over the same files. */
+  let released;
   w.start = async () => {
+    // After a kill the next process must find the spend lock free.
+    await released;
     const hooks = { dead: false, waiting: [] };
     const hash = invoice => createHash("sha256").update(invoice).digest("hex");
     const at = async (name, value) => {
@@ -107,7 +110,7 @@ export async function world(t, { mode, mandate = {}, plan = PLAN, chainUp = true
       crashAt(name, when = () => true) {
         return new Promise(reached => { hooks[name] = value => { if (!when(value)) return; hooks.dead = true; reached(); }; });
       },
-      kill() { hooks.dead = true; guard.close(); vault.close(); },
+      kill() { hooks.dead = true; vault.close(); released = guard.close(); },
     };
     w.processes.push(process);
     return process;

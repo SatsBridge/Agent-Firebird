@@ -22,9 +22,9 @@ try {
   if (options) {
     const server = await startHttp({ ...options, createServer: (activity, scope) => createServer(client, vault, guard, activity, scope, dca) });
     const stop = () => {
-      void server.close().finally(() => {
+      void server.close().finally(async () => {
         vault?.close();
-        guard.close();
+        await guard.close();
         process.exit();
       });
     };

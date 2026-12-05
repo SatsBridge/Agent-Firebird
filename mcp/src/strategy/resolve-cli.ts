@@ -29,7 +29,7 @@ async function run(verdict: "bought" | "failed"): Promise<void> {
       .find(hold => hold.paymentHash === tick.paymentHash && hold.status !== "settled");
     if (held) console.log(`A hold of ${held.sat} sat remains. After checking the payment: node dist/policy/holds-cli.js release ${held.paymentHash}`);
   } finally {
-    lock.release();
+    await lock.release();
   }
 }
 

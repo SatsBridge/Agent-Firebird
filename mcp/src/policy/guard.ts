@@ -104,7 +104,7 @@ export class PolicyGuard implements Guard {
     }
   }
 
-  close(): void { this.lock?.release(); }
+  async close(): Promise<void> { await this.lock?.release(); }
 
   spendEnabled(): boolean { return this.lock?.held() ?? false; }
 

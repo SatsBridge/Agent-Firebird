@@ -2,7 +2,8 @@ import { spawn } from "node:child_process";
 import { mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
 
-export type Lock = { held: () => boolean; release: () => void };
+// `release` resolves when the holder has exited and the file is free.
+export type Lock = { held: () => boolean; release: () => Promise<void> };
 
 export async function acquireLock(path: string): Promise<Lock | undefined> {
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
@@ -11,6 +12,7 @@ export async function acquireLock(path: string): Promise<Lock | undefined> {
   const child = spawn("flock", ["-n", path, "sh", "-c", "echo locked; exec cat >/dev/null"],
     { stdio: ["pipe", "pipe", "ignore"], detached: true });
   let held = false;
+  const exited = new Promise<void>(resolve => child.once("exit", () => resolve()));
   child.stdin.on("error", () => {});
   const locked = await new Promise<boolean>(resolve => {
     child.stdout.once("data", () => resolve(true));
@@ -21,5 +23,5 @@ export async function acquireLock(path: string): Promise<Lock | undefined> {
   held = true;
   child.unref();
   for (const stream of [child.stdin, child.stdout]) (stream as unknown as { unref(): void }).unref();
-  return { held: () => held, release: () => { held = false; child.stdin.end(); } };
+  return { held: () => held, release: () => { held = false; child.ref(); child.stdin.end(); return exited; } };
 }

@@ -31,7 +31,7 @@ if (args.length === 1 && args[0] === "list") {
       console.error("No open or unknown hold has this payment hash.");
       process.exitCode = 1;
     }
-    lock.release();
+    await lock.release();
   }
 } else {
   console.error(USAGE);
