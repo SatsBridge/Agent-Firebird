@@ -42,6 +42,8 @@ type Batch = {
 export type Owner = "strategy";
 export type CommitGate = {
   decisionId?: string; authorize?: () => Promise<void>; owner?: Owner;
+  /** Throws if this process may no longer pay. Asked right before the payment. */
+  owned?: () => Promise<void>;
   /** Last step before a payment. If it fails, nothing is paid. */
   beforePayment?: () => Promise<void>;
 };
@@ -140,6 +142,8 @@ export class VaultClient {
   }
   private get instance(): VaultInstance { return this.options.instance ?? "sepolia"; }
   close(): void { this.session.close(); }
+  /** For shutdown: closes, and no later work logs in again. */
+  end(): void { this.session.end(); }
   private async audit(event: Record<string, unknown>): Promise<void> {
     await mkdir(this.options.dataDir, { recursive: true, mode: 0o700 });
     await appendFile(`${this.options.dataDir}/audit.jsonl`, `${JSON.stringify({ at: new Date().toISOString(), ...event })}\n`, { mode: 0o600, flush: true });
@@ -407,7 +411,7 @@ export class VaultClient {
     }).finally(() => { batch.inFlight = undefined; });
     return batch.inFlight;
   }
-  private async runCommit(key: string, batch: Batch, waitMs: number, { decisionId, authorize, beforePayment }: CommitGate): Promise<unknown> {
+  private async runCommit(key: string, batch: Batch, waitMs: number, { decisionId, authorize, owned, beforePayment }: CommitGate): Promise<unknown> {
     const { response } = batch;
     validatePrepared(response, batch.session.safe, batch.session.address, batch.calls, this.options.base);
     const base = { accAbstOpK1: response.accAbstOpK1, userOpHash: response.userOpHash, paymentHash: batch.paymentHash };
@@ -435,6 +439,7 @@ export class VaultClient {
         await this.audit({ ...traced, type: "commit.payment_intent" });
         await authorize?.();
         await beforePayment?.();
+        await owned?.();
         batch.attempted = true;
         try {
           const sent = await this.phoenixd.payInvoice(response.feeInvoiceLn);

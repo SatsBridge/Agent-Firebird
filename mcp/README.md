@@ -262,7 +262,7 @@ A refused call is an MCP error with `{code, matched_by, reason}`.
 | `swap_deadline` | The deadline has passed or is more than 20 minutes ahead. |
 | `router_call_forbidden` | A call to the swap router that is not the swap form. No setting allows it. |
 | `evm_hold_unavailable` | The daily sum of the assets could not be saved, so nothing is signed. |
-| `spend_lock` | Another process holds the spend lock, so this one cannot spend (for example stdio beside HTTP). |
+| `spend_lock` | This process does not hold the spend lock, so it cannot spend: another one has it (for example stdio beside HTTP), the state could not be restored at start, or the lock was lost. |
 | `mode_changed` | The policy switched to `paper` during the call. |
 | `audit_unavailable` | The intent could not be recorded. |
 
@@ -283,6 +283,22 @@ docker compose up -d mcp
 
 Add `--paper` for the paper holds. Release a hold only after you checked that
 the payment did not and cannot succeed.
+
+### Spend lock and shutdown
+
+One process holds `spend.lock` and only it spends. It asks the lock holder
+before each signature, payment and write of state. This leaves a short window
+between the answer and the action: a payment that was sent is settled by
+reconciling it, not assumed to have failed.
+
+- The lock is busy at start: the process runs without spending.
+- The state cannot be restored at start: spending is off and the lock is freed.
+- The lock is lost later: the process signs, pays and writes no more, and exits
+  with code 1. Compose restarts it; the new process restores the state.
+- `SIGTERM`, `SIGINT`, or the end of stdin: no new calls, then up to 10 s for
+  the started ones (120 s for a spend or a DCA tick), then the lock is freed.
+  Past the limit the process exits with the work unfinished; the lock goes with
+  it, and the payment is to be reconciled.
 
 ### Audit and backtests
 

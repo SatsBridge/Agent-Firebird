@@ -37,6 +37,7 @@ export class VaultSession {
   private controller: AbortController | undefined;
   private inFlight: Promise<Snapshot> | undefined;
   private readonly signatures: number[] = [];
+  private ended = false;
   constructor(private readonly options: SessionOptions) {}
 
   close(): void {
@@ -47,7 +48,15 @@ export class VaultSession {
     this.owner = undefined;
     for (const listener of this.listeners) listener();
   }
+  end(): void {
+    this.ended = true;
+    this.close();
+  }
+  private requireOpen(): void {
+    if (this.ended) throw new VaultError("The vault session has ended: the server is shutting down.");
+  }
   async login(): Promise<Snapshot> {
+    this.requireOpen();
     if (this.current) return this.current;
     this.inFlight ??= this.doLogin().finally(() => { this.inFlight = undefined; });
     return this.inFlight;
@@ -64,6 +73,7 @@ export class VaultSession {
     while (this.signatures.length && this.signatures[0]! < now - 600_000) this.signatures.shift();
     if (this.signatures.length >= 10) throw new VaultError("Login signature rate limit reached.");
     await this.options.audit({ type: "login.intent", sessionK1: init.sessionK1, origin: new URL(this.options.base).origin });
+    this.requireOpen();
     this.signatures.push(now);
     // Install the listener before signing: the backend can emit logined before the signer returns.
     const stop = new AbortController();

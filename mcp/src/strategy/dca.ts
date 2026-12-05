@@ -26,7 +26,7 @@ export type TickResult =
   | { status: "done"; tick: TickView; settled: TickView[] };
 
 export type DcaOptions = {
-  guard: Guard & { spendEnabled(): boolean };
+  guard: Guard & { spendEnabled(): boolean; assertOwned(): Promise<void> };
   vault: VaultClient;
   phoenixd: PhoenixdClient;
   config: string;
@@ -96,7 +96,7 @@ export class Dca {
   private readonly now: () => number;
 
   constructor(private readonly options: DcaOptions) {
-    this.journal = new Journal(`${options.stateDir}/dca.json`);
+    this.journal = new Journal(`${options.stateDir}/dca.json`, () => options.guard.assertOwned());
     this.now = options.now ?? Date.now;
   }
 
@@ -232,10 +232,10 @@ export class Dca {
     let result: unknown;
     try {
       result = await guard.run({ tool: "commit", kind: "spend", args: { accAbstOpK1: k1, waitMs }, tools, owner: "strategy" },
-        async ({ decisionId, authorize }) => {
+        async ({ decisionId, authorize, owned }) => {
           await note({ decisionId });
           return vault.commit(k1, waitMs, {
-            decisionId, owner: "strategy",
+            decisionId, owner: "strategy", owned,
             authorize: async () => {
               try { await authorize(); await recheck(); } catch (error) {
                 // After the signature the vault rewords the error, so keep the refusal.

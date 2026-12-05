@@ -2,7 +2,6 @@ import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer as createNodeServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { setTimeout as delay } from "node:timers/promises";
 import { toNodeHandler } from "@modelcontextprotocol/node";
 import {
   createMcpHandler,
@@ -16,8 +15,6 @@ import type { Scope } from "./toolsets.js";
 
 export const MAX_BODY_BYTES = 1024 * 1024;
 const PORT = 8790;
-// Time to send the result of a payment that finished late in the shutdown.
-const FLUSH_MS = 250;
 const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
 export type HttpOptions = {
@@ -32,8 +29,10 @@ export type HttpOptions = {
   allowedHosts?: string[];
   maxSessions?: number;
   idleMs?: number;
-  drainMs?: number;
-  paymentDrainMs?: number;
+  drainMs?: number | undefined;
+  paymentDrainMs?: number | undefined;
+  /** Shared with the rest of the process; one of its own if absent. */
+  activity?: Activity;
 };
 
 type Session = { scope: Scope; server: McpServer; transport: WebStandardStreamableHTTPServerTransport; active: number; seenAt: number };
@@ -93,15 +92,15 @@ function loopbackOrigin(origin: string): boolean {
   return (url.protocol === "http:" || url.protocol === "https:") && LOOPBACK.has(url.hostname);
 }
 
-export async function startHttp(options: HttpOptions): Promise<{ port: number; close: () => Promise<void> }> {
+/** `close` resolves false if work was still running when its limit passed. */
+export async function startHttp(options: HttpOptions): Promise<{ port: number; close: () => Promise<boolean> }> {
   const accepted = bearers(options);
-  const { maxSessions = 16, idleMs = 30 * 60_000, drainMs = 10_000, paymentDrainMs = 120_000 } = options;
-  const activity = new Activity();
+  const { maxSessions = 16, idleMs = 30 * 60_000, drainMs, paymentDrainMs, activity = new Activity() } = options;
   const sessions = new Map<string, Session>();
   let opening = 0;
   let responses = 0;
   let allowedHosts = new Set(options.allowedHosts);
-  let closing: Promise<void> | undefined;
+  let closing: Promise<boolean> | undefined;
 
   const modern = new Map(accepted.map(({ scope }) => [scope, createMcpHandler(() => options.createServer(activity, scope), {
     legacy: "reject", onerror: report, maxRequestBodySize: MAX_BODY_BYTES, maxSubscriptions: maxSessions,
@@ -218,32 +217,18 @@ export async function startHttp(options: HttpOptions): Promise<{ port: number; c
   }, Math.min(idleMs / 2, 60_000));
   sweep.unref();
 
-  async function drain(): Promise<void> {
-    const started = Date.now();
-    let paidAt = 0;
-    for (;;) {
-      const now = Date.now();
-      if (activity.spending) {
-        paidAt = now;
-        if (now - started >= paymentDrainMs) {
-          console.error("A payment was still in progress at shutdown. Reconcile it before any retry.");
-          return;
-        }
-      } else if (!(activity.running || responses) || (now - started >= drainMs && now - paidAt >= FLUSH_MS)) return;
-      await delay(20);
-    }
-  }
-
-  async function shutdown(): Promise<void> {
+  async function shutdown(): Promise<boolean> {
     clearInterval(sweep);
     const stopped = new Promise<void>(resolve => listener.close(() => resolve()));
     // Let `closing` be set before the first check of a new request.
     await Promise.resolve();
-    await drain();
+    activity.stop();
+    const drained = await activity.drain({ drainMs, paymentDrainMs }, () => responses > 0);
     await Promise.all([...modern.values()].map(handler => handler.close()));
     await Promise.all([...sessions.values()].map(session => session.server.close()));
     listener.closeAllConnections();
     await stopped;
+    return drained;
   }
 
   return { port, close: () => closing ??= shutdown() };

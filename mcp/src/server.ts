@@ -1,6 +1,6 @@
 import { CLIENT_CAPABILITIES_META_KEY, McpServer, inputRequired, inputResponse, type ServerContext } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { Activity } from "./activity.js";
+import { Activity, Stopped } from "./activity.js";
 import { depositWarnings, fundingInfo } from "./funding.js";
 import { ApprovalNeeded, type Approval } from "./policy/approval.js";
 import { PolicyDenied, type Context, type Guard, type PaperResult } from "./policy/guard.js";
@@ -129,7 +129,7 @@ export function createServer(client: PhoenixdClient, vault: VaultClient | undefi
           ? `Outcome unknown. ${error.reconcile} Funds may have left.`
           : error instanceof PaymentFailedError
             ? "Phoenixd reported a payment failure. Check get_outgoing_by_hash or list_outgoing for its current status."
-            : error instanceof VaultError || error instanceof InputError
+            : error instanceof VaultError || error instanceof InputError || error instanceof Stopped
               ? error.message
               : "Request failed. Check service connectivity and input.";
         return { isError: true, content: [{ type: "text", text: message }] };
@@ -213,13 +213,13 @@ export function createServer(client: PhoenixdClient, vault: VaultClient | undefi
   }, "write", async (_args, { plan }) => requireVault().prepareSwap(plan!));
   tool("commit", "Sign and pay a previously verified batch. Spends Lightning funds. The Safe state, its balances and deployment are read through Helios again before each signature; a batch of an unpaid fee that the Safe cannot cover (insufficient_balance) or whose balance cannot be read (snapshot_missing) is not signed or paid. A returned receipt is compared with Helios (field verified); within waitMs commit waits for that too, so call get_receipts only if verified is not true. A signed operation can still execute after payment_failed, payment_unknown, pending or batch expiry (an unpaid one until the backend drops it, about 31 minutes after prepare); preparing the same transfer again risks executing it twice. An unknown payment or EVM result must be reconciled before preparing a replacement. Concurrent calls for one operation share one run. After the final receipt is returned, commit and prepare of that operation are refused in this MCP process; check get_receipts and audit.jsonl.", {
     accAbstOpK1: challenge, waitMs: z.number().int().min(0).max(60_000).default(30_000),
-  }, "spend", async ({ accAbstOpK1, waitMs }, { decisionId, authorize }) => requireVault().commit(accAbstOpK1, waitMs, { decisionId, authorize }));
+  }, "spend", async ({ accAbstOpK1, waitMs }, { decisionId, authorize, owned }) => requireVault().commit(accAbstOpK1, waitMs, { decisionId, authorize, owned }));
   tool("deploy_vault", "Deploy the vault's Sepolia Safe and nothing else, and pay for it from Phoenixd. Spends Lightning funds. The server logs in, prepares an operation whose only call goes to the zero address with no value and no data, and checks that it carries the factory of the Safe while the Safe has no code, through Helios; a deployed Safe is refused before anything is signed or paid. The operator policy judges the fee (max_fee_sat of deploy_vault) and the budgets; no recipient or asset rule applies, because nothing moves. Phoenixd then signs the operation through LNURL-auth and pays the fee invoice. An open deployment is used again: after payment_unknown or pending, call deploy_vault again to reconcile it; no second payment is sent. The result is that of commit; with status committed it also has the Safe address and deployed, read through Helios (null: not readable, and Helios can lag about a minute).", {
     waitMs: z.number().int().min(0).max(60_000).default(30_000),
-  }, "spend", async ({ waitMs }, { batch, decisionId, authorize }) => {
+  }, "spend", async ({ waitMs }, { batch, decisionId, authorize, owned }) => {
     const client = requireVault();
     if (!batch) throw new VaultError("No deployment was prepared.");
-    return client.deploy(batch, waitMs, { decisionId, authorize });
+    return client.deploy(batch, waitMs, { decisionId, authorize, owned });
   });
   tool("get_receipts", "Read cached vault UserOperation receipts without a chain rescan. May log in first. Give userOpHash for one operation; else the newest limit rows (default and most 20), and omitted counts the older ones. An empty list means that the backend cache has no such receipt, not that the operation did not run. Rows are backend reports compared with Helios, newest first: verified true, false (see mismatch or reason), pending (Helios has no answer yet, normal for about a minute) or out_of_window (older than about 27 hours), and finalized. Only verified true confirms a row. A verified row may have effect: the transfer logs of this operation to and from the Safe, in base units, ETH as token \"native\" (Sepolia logs it); kind is call, deploy, transfer or failed. A log is what the emitting token says, so verified does not vouch for a token; failed lists no transfers, yet the fee is spent. commit returns the same fields.", {
     userOpHash: hash.optional(), limit: z.number().int().min(1).max(20).optional(),

@@ -2,7 +2,7 @@
 // the holder of the spend lock.
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { readOptional, writeAtomic } from "../policy/ledger.js";
+import { readOptional, writeAtomic, type Owned } from "../policy/ledger.js";
 import { planSchema, type Mandate } from "./mandate.js";
 
 const KEPT_TICKS = 200;
@@ -106,7 +106,7 @@ function trim(ticks: Tick[]): Tick[] {
 export class Journal {
   private queue: Promise<unknown> = Promise.resolve();
 
-  constructor(private readonly file: string) {}
+  constructor(private readonly file: string, private readonly owned: Owned) {}
 
   /** Throws for a file that cannot be read in full. */
   async read(): Promise<State> {
@@ -121,7 +121,7 @@ export class Journal {
       const state = await this.read();
       const value = edit(state);
       state.ticks = trim(state.ticks);
-      await writeAtomic(this.file, JSON.stringify(state));
+      await writeAtomic(this.file, JSON.stringify(state), this.owned);
       return value;
     });
     this.queue = result.catch(() => {});

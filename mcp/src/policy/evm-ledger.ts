@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { DAY_MS, readOptional, writeAtomic } from "./ledger.js";
+import { DAY_MS, readOptional, writeAtomic, type Owned } from "./ledger.js";
 
 const amounts = z.record(z.string(), z.string().regex(/^\d+$/));
 const holdSchema = z.object({
@@ -13,7 +13,7 @@ export type EvmHold = z.infer<typeof holdSchema>;
 export type Amounts = z.infer<typeof amounts>;
 
 export class EvmLedger {
-  constructor(private readonly file: string) {}
+  constructor(private readonly file: string, private readonly owned: Owned) {}
 
   async read(now = Date.now()): Promise<EvmHold[]> {
     const text = await readOptional(this.file);
@@ -34,7 +34,7 @@ export class EvmLedger {
     const holds = await this.read();
     const before = holds.find(hold => hold.operation === operation);
     const others = holds.filter(hold => hold !== before);
-    await writeAtomic(this.file, JSON.stringify({ holds: next ? [...others, next] : others }));
+    await writeAtomic(this.file, JSON.stringify({ holds: next ? [...others, next] : others }), this.owned);
     return before;
   }
 }

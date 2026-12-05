@@ -18,12 +18,15 @@ const holdSchema = z.object({
 });
 export type Hold = z.infer<typeof holdSchema>;
 
+/** Throws unless this process still holds the spend lock. */
+export type Owned = () => Promise<void>;
+
 /** One writer only: the holder of the spend lock. */
 export class Ledger {
   sessionSat = 0;
   private queue: Promise<unknown> = Promise.resolve();
 
-  constructor(private readonly file: string, private readonly session: string) {}
+  constructor(private readonly file: string, private readonly session: string, private readonly owned: Owned) {}
 
   async read(now = Date.now()): Promise<Hold[]> {
     const text = await readOptional(this.file);
@@ -66,7 +69,7 @@ export class Ledger {
   }
 
   private write(holds: Hold[]): Promise<void> {
-    return writeAtomic(this.file, JSON.stringify({ holds }));
+    return writeAtomic(this.file, JSON.stringify({ holds }), this.owned);
   }
 }
 
@@ -79,11 +82,12 @@ export async function readOptional(file: string): Promise<string | undefined> {
   }
 }
 
-export async function writeAtomic(file: string, text: string): Promise<void> {
+export async function writeAtomic(file: string, text: string, owned: Owned): Promise<void> {
   await mkdir(dirname(file), { recursive: true, mode: 0o700 });
   const temporary = `${file}.${randomUUID()}.tmp`;
   try {
     await writeFile(temporary, text, { mode: 0o600, flag: "wx", flush: true });
+    await owned();
     await rename(temporary, file);
   } finally {
     await rm(temporary, { force: true });

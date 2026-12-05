@@ -3,7 +3,7 @@
 import { appendFile, mkdir } from "node:fs/promises";
 import { PagEngine } from "../policy/engine.js";
 import { Ledger } from "../policy/ledger.js";
-import { acquireLock } from "../policy/lock.js";
+import { acquireLock, ownerCheck } from "../policy/lock.js";
 import { policyPaths } from "../policy/paths.js";
 import { Journal, resolve } from "./journal.js";
 
@@ -16,7 +16,8 @@ async function run(verdict: "bought" | "failed"): Promise<void> {
   const lock = await acquireLock(`${stateDir}/spend.lock`);
   if (!lock) throw new Error("The spend lock is held. Stop the mcp service first.");
   try {
-    const journal = new Journal(`${stateDir}/dca.json`);
+    const owned = ownerCheck(lock);
+    const journal = new Journal(`${stateDir}/dca.json`, owned);
     // A dry run first, so that nothing is logged for a tick that cannot be resolved.
     resolve(await journal.read(), hash, verdict);
     const dataDir = process.env.VAULT_DATA_DIR || "/data/vault";
@@ -25,7 +26,7 @@ async function run(verdict: "bought" | "failed"): Promise<void> {
     const tick = await journal.change(state => resolve(state, hash, verdict));
     await new PagEngine({ binary, config }).record("outcome", { decision_id: tick.decisionId || "operator", tool: "commit", cost_sat: tick.feeSat ?? 0, status: `resolved_${verdict}` });
     console.log(`Resolved ${hash} as ${tick.outcome}.`);
-    const held = (await new Ledger(`${stateDir}/holds.json`, "operator").read())
+    const held = (await new Ledger(`${stateDir}/holds.json`, "operator", owned).read())
       .find(hold => hold.paymentHash === tick.paymentHash && hold.status !== "settled");
     if (held) console.log(`A hold of ${held.sat} sat remains. After checking the payment: node dist/policy/holds-cli.js release ${held.paymentHash}`);
   } finally {

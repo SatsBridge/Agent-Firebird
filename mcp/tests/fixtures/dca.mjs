@@ -110,14 +110,15 @@ export async function world(t, { mode, mandate = {}, plan = PLAN, chainUp = true
       crashAt(name, when = () => true) {
         return new Promise(reached => { hooks[name] = value => { if (!when(value)) return; hooks.dead = true; reached(); }; });
       },
-      kill() { hooks.dead = true; vault.close(); released = guard.close(); },
+      // A dead process waits for nothing: only its lock goes.
+      kill() { hooks.dead = true; vault.close(); released = guard.lock.release(); },
     };
     w.processes.push(process);
     return process;
   };
   w.processes = [];
   t.after(async () => {
-    for (const each of w.processes) { each.guard.close(); each.vault.close(); }
+    for (const each of w.processes) { await each.guard.lock?.release(); each.vault.close(); }
     await server.close();
     await rm(dataDir, { recursive: true, force: true });
   });

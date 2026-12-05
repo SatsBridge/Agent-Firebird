@@ -8,7 +8,7 @@ import { close, committed, Journal, mandateOf, resolve } from "../dist/strategy/
 async function journal(t) {
   const dir = await mkdtemp(`${tmpdir()}/firebird-journal-`);
   t.after(() => rm(dir, { recursive: true, force: true }));
-  return { file: `${dir}/policy/dca.json`, journal: new Journal(`${dir}/policy/dca.json`) };
+  return { file: `${dir}/policy/dca.json`, journal: new Journal(`${dir}/policy/dca.json`, async () => {}) };
 }
 const op = n => `0x${n.toString(16).padStart(64, "0")}`;
 let serial = 0;

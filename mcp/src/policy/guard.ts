@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { Activity } from "../activity.js";
 import { loadTokens, tokensPath } from "../tokens.js";
 import { InputError, PaymentFailedError, type PaymentSent, type PhoenixdClient } from "../phoenixd/client.js";
 import type { ChainBalances } from "../vault/chain.js";
@@ -26,8 +27,10 @@ export type Context = {
   /** The arguments as judged. */
   args: Record<string, unknown>;
   decisionId: string;
-  /** Call before each signature and payment: the policy may have changed. */
+  /** Call before each signature and payment: the policy or the lock may have changed. */
   authorize: () => Promise<void>;
+  /** The lock alone, for the last step before a payment. */
+  owned: () => Promise<void>;
   /** The swap of prepare_swap, as judged. */
   plan?: SwapPlan | undefined;
   /** The batch of commit or deploy_vault, as judged. */
@@ -84,29 +87,50 @@ export class PolicyGuard implements Guard {
   private readonly signing = new Map<string, { calls: number; before: EvmHold | undefined }>();
   private readonly questions: Questions;
   private queue: Promise<unknown> = Promise.resolve();
+  private readonly work = new Activity();
   private lock: Awaited<ReturnType<typeof acquireLock>>;
+  private reportLost!: () => void;
+  /** Resolves if a spend lock that this process had is lost. */
+  readonly lost = new Promise<void>(resolve => { this.reportLost = resolve; });
 
   constructor(private readonly options: GuardOptions) {
-    this.ledger = new Ledger(`${options.stateDir}/holds.json`, this.session);
-    this.paper = new Ledger(`${options.stateDir}/paper-holds.json`, this.session);
-    this.evm = new EvmLedger(`${options.stateDir}/evm-holds.json`);
-    this.paperEvm = new EvmLedger(`${options.stateDir}/paper-evm-holds.json`);
+    const owned = () => this.assertOwned();
+    this.ledger = new Ledger(`${options.stateDir}/holds.json`, this.session, owned);
+    this.paper = new Ledger(`${options.stateDir}/paper-holds.json`, this.session, owned);
+    this.evm = new EvmLedger(`${options.stateDir}/evm-holds.json`, owned);
+    this.paperEvm = new EvmLedger(`${options.stateDir}/paper-evm-holds.json`, owned);
     this.questions = new Questions(options.approvalMs ?? APPROVAL_MS);
   }
 
   async start(): Promise<void> {
     try {
       this.lock = await acquireLock(`${this.options.stateDir}/spend.lock`);
-      if (this.lock) await restore(this.ledger, this.options.phoenixd);
-      else console.error("Spending is off: another process holds the spend lock.");
+      if (!this.lock) return console.error("Spending is off: another process holds the spend lock.");
+      void this.lock.lost.then(this.reportLost);
+      await restore(this.ledger, this.options.phoenixd);
     } catch {
-      console.error("Policy state could not be restored. Spends are denied until it can be read.");
+      // Without the restored state nothing may be spent; the lock goes to who can restore it.
+      if (this.lock?.held()) await this.lock.release();
+      console.error("Policy state could not be restored. Spending is off until a restart that can read it.");
     }
   }
 
-  async close(): Promise<void> { await this.lock?.release(); }
+  /** Takes no new call, waits for the started ones and their writes, then frees the lock. */
+  async close(): Promise<void> {
+    this.work.stop();
+    await this.work.drain({ drainMs: Infinity });
+    await this.queue;
+    await this.lock?.release();
+  }
 
   spendEnabled(): boolean { return this.lock?.held() ?? false; }
+
+  /** Before a signature, a payment or a write of state. The lock can still be lost right after. */
+  async assertOwned(): Promise<void> {
+    if (!await this.lock?.verify()) {
+      throw new PolicyDenied("spend_lock", "", "the spend lock is not held, so nothing more is signed, paid or written");
+    }
+  }
 
   private serialize<T>(work: () => Promise<T>): Promise<T> {
     const result = this.queue.then(work);
@@ -115,12 +139,17 @@ export class PolicyGuard implements Guard {
   }
 
   async run(request: GuardedCall, work: (context: Context) => Promise<unknown>): Promise<unknown> {
+    return this.work.run(false, () => this.guarded(request, work));
+  }
+
+  private async guarded(request: GuardedCall, work: (context: Context) => Promise<unknown>): Promise<unknown> {
+    const owned = () => this.assertOwned();
     const args = typeof request.args.invoice === "string" && request.tool === "pay_invoice"
       ? { ...request.args, invoice: normalizeInvoice(request.args.invoice) } : request.args;
     if (request.kind === "read") {
       const decision = await this.decide(request, args, {});
       if (decision.decision !== "allow" && decision.mode !== "observe") throw denied(decision);
-      return work({ args, decisionId: decision.decision_id, authorize: async () => {} });
+      return work({ args, decisionId: decision.decision_id, authorize: async () => {}, owned });
     }
     const batch = await this.batchOf(request);
     const call: GuardedCall = batch ? { ...request, batch } : request;
@@ -136,10 +165,11 @@ export class PolicyGuard implements Guard {
       if (decision.mode !== "paper" && toolMode(await loadPolicy(this.options.config), call.tool) === "paper") {
         throw new PolicyDenied("mode_changed", "", "the policy switched to paper during this call");
       }
+      if (call.kind === "spend") await owned();
     };
     let result: unknown, failure: { error: unknown } | undefined;
     try {
-      result = await work({ args, decisionId: decision.decision_id, authorize, plan, batch: call.batch });
+      result = await work({ args, decisionId: decision.decision_id, authorize, owned, plan, batch: call.batch });
     } catch (error) {
       failure = { error };
     }
