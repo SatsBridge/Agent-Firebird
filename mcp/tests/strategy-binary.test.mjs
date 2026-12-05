@@ -12,7 +12,7 @@ import { VaultClient } from "../dist/vault/client.js";
 import { authUrl } from "../dist/vault/lnurl.js";
 import { binary, skip } from "./fixtures/binary.mjs";
 import { eventLog } from "./fixtures/chain.mjs";
-import { mandateYaml, PLAN, QUOTE, USDC, WETH } from "./fixtures/dca.mjs";
+import { goalYaml, mandateYaml, PLAN, QUOTE, USDC, WETH } from "./fixtures/dca.mjs";
 import { connect } from "./fixtures/mcp.mjs";
 import { policyDir } from "./fixtures/policy.mjs";
 import { backend, receipt, safeAddress } from "./fixtures/vault.mjs";
@@ -57,9 +57,10 @@ async function start(t, edit = withSwaps()) {
   const guard = await createGuard({ engine: new PagEngine({ binary, config: paths.config }), phoenixd, vault, config: paths.config, stateDir: paths.state });
   const dca = new Dca({ guard, vault, phoenixd, config: paths.config, mandateDir: `${dataDir}/strategy`, stateDir: paths.state });
   const { call } = await connect(t, () => createServer(phoenixd, vault, guard, undefined, "full", dca));
+  const { call: readOnly } = await connect(t, () => createServer(phoenixd, vault, guard, undefined, "read", dca));
   t.after(async () => { guard.close(); vault.close(); await server.close(); await rm(dataDir, { recursive: true, force: true }); });
   const ok = async (name, args) => { const result = await call(name, args); assert.equal(result.error, false, `${name}: ${result.text}`); return JSON.parse(result.text); };
-  return { ...paths, state, operations, call, ok };
+  return { ...paths, dataDir, state, operations, call, readOnly, ok };
 }
 
 test("a tick buys through the real policy, and the log replays without a difference", { skip }, async t => {
@@ -99,3 +100,14 @@ for (const [name, edit] of [
     assert.deepEqual((await ok("strategy_resume")).paused, []);
   });
 }
+
+test("what if is accepted over MCP, also with the read token", { skip }, async t => {
+  const { call, ok, dataDir, readOnly } = await start(t);
+  await writeFile(`${dataDir}/strategy/dca.yaml`, mandateYaml({ goal: goalYaml() }));
+  await ok("strategy_set", PLAN);
+  const assume = { deadline: "2098-06-01T00:00:00Z", maxAmount: "2000000", intervalMinutes: 120 };
+  assert.deepEqual((await ok("strategy_report", assume)).goal.assumed.input, assume);
+  const read = await readOnly("strategy_report", assume);
+  assert.deepEqual([read.error, JSON.parse(read.text).goal.assumed.assumption], [false, true]);
+  assert.equal((await call("strategy_report", { intervalMinutes: 0 })).error, true);
+});

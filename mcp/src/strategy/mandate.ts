@@ -9,6 +9,16 @@ export const amount = uint256.refine(value => BigInt(value) > 0n);
 export const planSchema = z.object({ amountIn: amount, intervalMinutes: z.number().int().min(1).max(525_600), budget: amount }).strict();
 export type Plan = z.infer<typeof planSchema>;
 
+const goalSchema = z.object({
+  kind: z.enum(["spend", "receive"]),
+  amount,
+  deadline: z.iso.datetime({ offset: true }),
+  catch_up: z.boolean(),
+  priority: z.enum(["price", "deadline", "amount"]),
+  tick_every_minutes: z.number().int().min(1).max(1440),
+}).strict();
+export type Goal = z.infer<typeof goalSchema>;
+
 const mandateSchema = z.object({
   id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/),
   enabled: z.boolean(),
@@ -20,6 +30,7 @@ const mandateSchema = z.object({
   min_rate: z.object({ in: amount, out: amount }).strict(),
   confirm: z.enum(["finalized", "verified"]).default("finalized"),
   valid_until: z.iso.datetime({ offset: true }),
+  goal: goalSchema.optional(),
 }).strict().refine(found => getAddress(found.token_in) !== getAddress(found.token_out));
 export type Mandate = z.infer<typeof mandateSchema>;
 export type Loaded = { status: "off" } | { status: "invalid" } | { status: "ok"; mandate: Mandate };

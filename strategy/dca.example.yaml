@@ -11,3 +11,11 @@ total_budget: "20000000"  # over the whole mandate
 min_rate: {in: "1000000", out: "20000000000000"}  # lowest accepted price
 confirm: finalized  # finalized or verified: when a purchase is settled
 valid_until: "2026-12-12T00:00:00Z"
+# Optional goal: what has to be done by when. All fields are required.
+# goal:
+#   kind: spend  # spend token_in, or receive token_out
+#   amount: "20000000"  # base units of that token
+#   deadline: "2026-12-12T00:00:00Z"
+#   catch_up: false  # larger or sooner purchases when behind
+#   priority: price  # price, deadline or amount: what must not give
+#   tick_every_minutes: 5  # how often the tick is called

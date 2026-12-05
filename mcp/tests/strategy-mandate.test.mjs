@@ -89,3 +89,27 @@ test("the rate of the mandate holds at the border and not one unit below", async
   assert.equal(meetsRate(found, 3n, 60_000_000n), true);
   assert.equal(meetsRate(found, 3n, 59_999_999n), false);
 });
+
+const goal = patch => `${example}\ngoal:\n${Object.entries({ kind: "spend", amount: '"20000000"', deadline: '"2026-12-12T00:00:00Z"',
+  catch_up: false, priority: "price", tick_every_minutes: 5, ...patch })
+  .filter(([, value]) => value !== undefined).map(([key, value]) => `  ${key}: ${value}`).join("\n")}\n`;
+
+test("a mandate with a goal is read, and one without has none", async t => {
+  assert.deepEqual((await mandate(t, goal())).goal, { kind: "spend", amount: "20000000", deadline: "2026-12-12T00:00:00Z",
+    catch_up: false, priority: "price", tick_every_minutes: 5 });
+  assert.equal((await mandate(t)).goal, undefined);
+});
+
+for (const [name, patch] of [
+  ["a missing field", { priority: undefined }],
+  ["an unknown field", { slack: 1 }],
+  ["a call period of zero", { tick_every_minutes: 0 }],
+  ["a call period over a day", { tick_every_minutes: 1441 }],
+  ["a zero amount", { amount: '"0"' }],
+  ["an unknown kind", { kind: "sell" }],
+  ["a bad deadline", { deadline: '"soon"' }],
+]) {
+  test(`a goal with ${name} is invalid`, async t => {
+    assert.deepEqual(await load(t, goal(patch)), { status: "invalid" });
+  });
+}

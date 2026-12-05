@@ -8,6 +8,7 @@ import type { VaultClient } from "../vault/client.js";
 import { VaultError } from "../vault/lnurl.js";
 import { close, committed, Journal, mandateOf, type State, type Tick } from "./journal.js";
 import { blockedBy, loadMandate, meetsRate, planError, planSchema, type Loaded, type Mandate, type Plan } from "./mandate.js";
+import type { Assume } from "./outlook.js";
 import { buildReport, tickView, type Report } from "./report.js";
 
 const DAY_MS = 86_400_000;
@@ -331,10 +332,12 @@ export class Dca {
     return this.report();
   }
 
-  async report(): Promise<Report> {
-    const { guard, vault, mandateDir } = this.options;
-    const [loaded, state, mode] = await Promise.all([loadMandate(mandateDir), this.journal.read().catch(() => undefined), this.commitMode()]);
-    return buildReport({ loaded, state, mode, spendEnabled: guard.spendEnabled(), now: this.now(), vault });
+  /** `assume` asks "what if" about the goal; it changes nothing. */
+  async report(assume?: Assume): Promise<Report> {
+    const { guard, vault, config, mandateDir } = this.options;
+    const [loaded, state, policy] = await Promise.all([loadMandate(mandateDir), this.journal.read().catch(() => undefined), loadPolicy(config)]);
+    return buildReport({ loaded, state, mode: toolMode(policy, "commit"), spendEnabled: guard.spendEnabled(), now: this.now(), vault,
+      policy, limits: () => guard.describe(), ...(assume ? { assume } : {}) });
   }
 
   private requireIdle(): void {

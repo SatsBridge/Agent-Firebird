@@ -1,10 +1,11 @@
 // The report of the DCA. Codes and numbers are fields; text from outside is data.
 import { plainText } from "../server.js";
-import type { Mode } from "../policy/engine.js";
+import type { Mode, Policy } from "../policy/engine.js";
 import { VaultError } from "../vault/lnurl.js";
 import type { VaultClient } from "../vault/client.js";
 import { committed, type State, type Tick } from "./journal.js";
 import { blockedBy, planError, type Loaded, type Mandate } from "./mandate.js";
+import { assumed, outlook, type Assume, type Limits, type OutlookInput } from "./outlook.js";
 
 const LISTED = 20;
 const iso = (at: number | undefined) => at ? new Date(at).toISOString() : undefined;
@@ -39,9 +40,24 @@ async function balances(vault: VaultClient, safe: string | undefined, mandate: M
   }
 }
 
-export type Facts = { loaded: Loaded; state: State | undefined; mode: Mode; spendEnabled: boolean; now: number; vault: VaultClient };
+export type Facts = {
+  loaded: Loaded; state: State | undefined; mode: Mode; spendEnabled: boolean; now: number; vault: VaultClient;
+  policy: Policy | undefined; limits: () => Promise<unknown>; assume?: Assume;
+};
 
-export async function buildReport({ loaded, state, mode, spendEnabled, now, vault }: Facts) {
+async function goalOf({ state, mode, now, policy, limits, assume }: Facts, mandate: Mandate | undefined, budgetLeft: bigint) {
+  const goal = mandate?.goal;
+  const plan = state?.plan;
+  if (!goal || !plan) return {};
+  const input: OutlookInput = {
+    mandate: { ...mandate, goal }, plan, account: state.mandates[mandate.id], mode, now, budgetLeft,
+    ticks: state.ticks, lastTickAt: state.lastTickAt, policy, limits: await limits().catch(() => undefined) as Limits | undefined,
+  };
+  return { goal: { ...outlook(input), ...(assume && Object.keys(assume).length ? { assumed: assumed(input, assume) } : {}) } };
+}
+
+export async function buildReport(facts: Facts) {
+  const { loaded, state, mode, spendEnabled, now, vault } = facts;
   const mandate = loaded.status === "ok" ? loaded.mandate : undefined;
   const head = { mandate: mandate ? { status: loaded.status, ...mandate } : { status: loaded.status }, mode, spend_enabled: spendEnabled };
   if (!state) return { ...head, error: "state_unreadable" };
@@ -63,6 +79,7 @@ export async function buildReport({ loaded, state, mode, spendEnabled, now, vaul
     ...head, state: status, paused,
     ...(plan ? { plan, remaining: String(remaining) } : {}),
     ...(outside ? { plan_error: outside } : {}),
+    ...await goalOf(facts, mandate, remaining),
     lastTickAt: iso(state.lastTickAt), nextEligibleAt: iso(next),
     spent: String(spent), reserved: String(held - spent), paperSpent: account?.paper ?? "0",
     buys: account?.buys ?? 0, guaranteedOut: account?.guaranteedOut ?? "0",

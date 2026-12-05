@@ -6,6 +6,8 @@ import { planSchema } from "./mandate.js";
 
 const KEPT_TICKS = 200;
 const FAILURES_TO_PAUSE = 3;
+/** Refusals that say the price is under a floor, of the mandate or of the policy. */
+export const PRICE_CODES: readonly string[] = ["rate_below_mandate", "swap_rate_below_floor"];
 
 const units = z.string().regex(/^\d+$/);
 const time = z.number().int().nonnegative();

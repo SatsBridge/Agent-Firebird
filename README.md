@@ -163,8 +163,40 @@ a purchase is settled (`confirm`).
 |---|---|
 | `strategy_set` | Creates or replaces the plan: `amountIn`, `intervalMinutes`, `budget`, inside the mandate. |
 | `strategy_tick` | Settles the last purchase, then buys if one is due. |
-| `strategy_report` | Mandate, plan, state, pauses, sums, the newest ticks and the vault balances. |
+| `strategy_report` | Mandate, plan, state, pauses, sums, the newest ticks, the vault balances and, with a [goal](#goal), its outlook. |
 | `strategy_pause`, `strategy_resume` | Pause and lift it. A payment already started is not cancelled. |
+
+#### Goal
+
+A `goal` block in the mandate says what has to be done by when. Without it
+nothing here applies. All fields are required:
+
+```yaml
+goal:
+  kind: spend              # spend: spend token_in; receive: get token_out
+  amount: "20000000"       # base units of that token
+  deadline: "2026-12-12T00:00:00Z"
+  catch_up: false          # may a purchase be larger or sooner than the plan
+  priority: price          # price | deadline | amount: what must not give
+  tick_every_minutes: 5    # how often the tick is called
+```
+
+Progress counts confirmed purchases under the mandate `id`: the amount spent,
+or for `receive` the sum of their `minimumOut`. To extend, raise `valid_until`
+and `deadline` and keep the `id`; a new `id` starts a new budget and progress.
+
+With a plan, `strategy_report` has a `goal` block: progress and what remains,
+the plan's and the next amount and interval (`sizing` says why they differ,
+`cappedBy` what limits them), slots until the horizon, what is reachable,
+`conflicts`, `options` with numbers (those that give up what `priority`
+protects come last, marked `against_priority`), the price gap of the last
+price refusal, and how many purchases the sats budgets still cover. It is an
+estimate under the listed `conditions`, not a permission, and a purchase in the
+last slot may be confirmed after the deadline. `deadline`, `maxAmount` and
+`intervalMinutes` as parameters ask "what if": the answer is in
+`goal.assumed`, and nothing is stored. A plan outside the mandate, assumed or
+real, is the conflict `plan_outside_mandate` with `planError`, and nothing is
+reachable with it.
 
 A purchase is a `prepare_swap` and a `commit` that the policy judges like those
 made by hand, with the same sats and asset budgets. No approval dialog exists

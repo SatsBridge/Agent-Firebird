@@ -21,6 +21,8 @@ export const MINUTE = 60_000;
 export const mandateYaml = (patch = {}) => Object.entries({ id: "m1", enabled: true, token_in: `"${USDC}"`, token_out: `"${WETH}"`,
   max_amount: '"1000000"', min_interval_minutes: 60, total_budget: '"3000000"', min_rate: '{in: "1000000", out: "20000000000000"}',
   confirm: "finalized", valid_until: '"2099-01-01T00:00:00Z"', ...patch }).map(([key, value]) => `${key}: ${value}`).join("\n");
+export const goalYaml = (patch = {}) => `{${Object.entries({ kind: "spend", amount: '"3000000"', deadline: '"2098-01-01T00:00:00Z"',
+  catch_up: true, priority: "price", tick_every_minutes: 5, ...patch }).map(([key, value]) => `${key}: ${value}`).join(", ")}}`;
 export const PLAN = { amountIn: "1000000", intervalMinutes: 60, budget: "3000000" };
 const TOOLS = ["prepare_swap", "commit", "get_receipts"];
 const never = () => new Promise(() => {});
