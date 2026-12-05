@@ -1,7 +1,8 @@
 # Phoenixd MCP
 
-This service exposes 16 Phoenixd tools over MCP, seven LNURL vault tools that
-work when a vault is configured, and `get_policy`. An
+This service exposes 17 Phoenixd tools over MCP, seven LNURL vault tools and
+five [strategy tools](../README.md#dca-strategy) that work when a vault is
+configured, and `get_policy`. An
 [operator policy](#operator-policy) checks each call. In Compose it serves Streamable HTTP with a bearer token; the
 program uses stdio unless `MCP_TRANSPORT=http`. It uses the wallet already
 defined in the root Compose file. The intended deployment is one trusted local
@@ -38,7 +39,10 @@ Other behavior to know:
 Tool hints have three levels. Read tools are read-only. `create_invoice`,
 `create_offer`, `prepare_batch`, `prepare_swap` and the vault tools that only sign a login to
 the pinned backend are not read-only and not destructive. `pay_invoice`,
-`commit` and `deploy_vault` are destructive. The server instructions ask the client to get
+`commit`, `deploy_vault` and `strategy_tick` are destructive;
+`strategy_report` is read-only. In the policy the tools of the strategy that
+change something are `kind: write` with `mode: enforce`, so that a global
+`paper` does not swallow a pause; the money of a tick is judged by its `commit`. The server instructions ask the client to get
 approval before a destructive call. These are hints (an operator can also make
 the server [ask the user](#approval)); the limits are in the
 [operator policy](#operator-policy).

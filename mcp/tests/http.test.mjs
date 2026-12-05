@@ -78,7 +78,7 @@ const _meta = {
 const tickToken = "tick-token-0123456789";
 const readToken = "read-token-0123456789";
 const bearer = value => `Bearer ${value}`;
-const READ_TOOLS = ["get_balance", "get_info", "get_outgoing_by_hash", "get_policy", "list_outgoing"];
+const READ_TOOLS = ["get_balance", "get_info", "get_outgoing_by_hash", "get_policy", "list_outgoing", "strategy_report"];
 const names = answer => answer.result.tools.map(tool => tool.name).sort();
 
 const message = text => JSON.parse(text.startsWith("{") ? text : text.split("\n").filter(line => line.startsWith("data:")).at(-1).slice(5));
@@ -148,7 +148,7 @@ test("two sessions share the vault, and closing one keeps it open", async t => {
   const [first, second] = [await open(), await open()];
   assert.notEqual(first, second);
   for (const session of [first, second]) {
-    assert.equal((await rpc(session, "tools/list")).result.tools.length, 25);
+    assert.equal((await rpc(session, "tools/list")).result.tools.length, 30);
     assert.match((await call(session, "get_balance")).result.content[0].text, /"balanceSat":7/);
   }
   const stream = await send(undefined, { session: first, method: "GET" });
@@ -193,7 +193,7 @@ test("requests of the 2026-07-28 revision are served without a session", async t
   const response = await send({ jsonrpc: "2.0", id: 1, method: "tools/list", params: { _meta } },
     { headers: { "mcp-protocol-version": "2026-07-28", "mcp-method": "tools/list" } });
   assert.equal(response.status, 200);
-  assert.equal(message(await response.text()).result.tools.length, 25);
+  assert.equal(message(await response.text()).result.tools.length, 30);
 });
 
 test("shutdown waits for a payment in progress and delivers its result", async t => {
@@ -207,6 +207,27 @@ test("shutdown waits for a payment in progress and delivers its result", async t
   assert.ok(!(await payment).result.isError);
   await closed;
   assert.deepEqual(seen, ["paid"]);
+});
+
+test("shutdown waits for a tick that has started, and takes no new one", async t => {
+  const done = [];
+  const dca = { tick: async () => { await delay(300); done.push("tick"); return { status: "done" }; } };
+  const server = await startHttp({ createServer: (activity, scope) => createServer({}, {}, openGuard, activity, scope, dca),
+    token, tickToken, host: "127.0.0.1", port: 0, drainMs: 10, paymentDrainMs: 2000 });
+  const ask = () => fetch(`http://127.0.0.1:${server.port}/mcp`, {
+    method: "POST", signal: AbortSignal.timeout(3000),
+    headers: { accept: "application/json, text/event-stream", "content-type": "application/json", authorization: bearer(tickToken),
+      "mcp-protocol-version": "2026-07-28", "mcp-method": "tools/call", "mcp-name": "strategy_tick" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "strategy_tick", arguments: {}, _meta } }),
+  });
+  const running = ask();
+  await delay(50);
+  const closed = server.close();
+  const late = await ask().then(response => response.status, () => "refused");
+  assert.ok(late === 503 || late === "refused", String(late));
+  assert.ok(!message(await (await running).text()).result.isError);
+  await closed;
+  assert.deepEqual(done, ["tick"]);
 });
 
 for (const [name, tool, options, min, max] of [
@@ -225,20 +246,20 @@ for (const [name, tool, options, min, max] of [
   });
 }
 
-test("the read token lists exactly the five read tools", async t => {
+test("each narrow token lists exactly its own tools", async t => {
   const { open, rpc, modern } = await start(t, { tickToken, readToken });
   const auth = bearer(readToken);
   assert.deepEqual(names(await rpc(await open(auth), "tools/list", {}, auth)), READ_TOOLS);
   assert.deepEqual(names(await modern(auth, "tools/list")), READ_TOOLS);
-  assert.deepEqual(names(await modern(bearer(tickToken), "tools/list")), []);
-  assert.equal(names(await modern(bearer(token), "tools/list")).length, 25);
+  assert.deepEqual(names(await modern(bearer(tickToken), "tools/list")), ["strategy_report", "strategy_tick"]);
+  assert.equal(names(await modern(bearer(token), "tools/list")).length, 30);
 });
 
 test("a tool outside the set of a token cannot be called", async t => {
   const { open, call, modern, seen } = await start(t, { tickToken, readToken });
   for (const auth of [bearer(readToken), bearer(tickToken)]) {
     const session = await open(auth);
-    for (const [name, args] of [["pay_invoice", { invoice: "lntb1" }], ["vault_status", {}]]) {
+    for (const [name, args] of [["pay_invoice", { invoice: "lntb1" }], ["vault_status", {}], ["strategy_pause", {}]]) {
       for (const answer of [await call(session, name, args, auth), await modern(auth, "tools/call", { name, arguments: args })]) {
         assert.ok(answer.error || answer.result.isError, `${auth} ${name}`);
       }
@@ -253,7 +274,7 @@ test("the policy sees every tool for each token", async t => {
   const { modern } = await start(t, { readToken }, guard);
   for (const auth of [bearer(token), bearer(readToken)]) await modern(auth, "tools/call", { name: "get_balance", arguments: {} });
   assert.equal(lists.length, 2);
-  assert.equal(lists[0].length, 25);
+  assert.equal(lists[0].length, 30);
   assert.deepEqual(lists[1], lists[0]);
 });
 

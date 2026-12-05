@@ -7,6 +7,7 @@ import { createServer } from "./server.js";
 import { PagEngine } from "./policy/engine.js";
 import { createGuard } from "./policy/guard.js";
 import { policyPaths } from "./policy/paths.js";
+import { Dca } from "./strategy/dca.js";
 
 try {
   const password = readFileSync("/run/secrets/phoenixd_password", "utf8").trim();
@@ -16,8 +17,10 @@ try {
   const options = httpOptions(process.env);
   const { binary, config, stateDir } = policyPaths(process.env);
   const guard = await createGuard({ engine: new PagEngine({ binary, config }), phoenixd: client, vault, config, stateDir });
+  // One for the process: its journal and its tick are not per session.
+  const dca = vault ? new Dca({ guard, vault, phoenixd: client, config, mandateDir: process.env.STRATEGY_DIR || "/etc/firebird/strategy", stateDir }) : undefined;
   if (options) {
-    const server = await startHttp({ ...options, createServer: (activity, scope) => createServer(client, vault, guard, activity, scope) });
+    const server = await startHttp({ ...options, createServer: (activity, scope) => createServer(client, vault, guard, activity, scope, dca) });
     const stop = () => {
       void server.close().finally(() => {
         vault?.close();
@@ -28,7 +31,7 @@ try {
     process.once("SIGTERM", stop);
     process.once("SIGINT", stop);
   } else {
-    serveStdio(() => createServer(client, vault, guard), {
+    serveStdio(() => createServer(client, vault, guard, undefined, "full", dca), {
       onerror: () => console.error("MCP transport error"),
     });
     // The vault event stream keeps the process alive until it is closed.

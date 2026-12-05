@@ -38,7 +38,7 @@ test("enforce: pays within the limits, denies above, and keeps the audit private
   assert.equal(JSON.parse(denied.text).code, "max_payment");
   assert.equal(phoenixd.state.pays.length, 1);
   const policy = JSON.parse((await call("get_policy")).text);
-  assert.deepEqual(policy.remaining, { session_sat: 289, daily_sat: 989 });
+  assert.deepEqual(policy.remaining, { session_sat: 989, daily_sat: 989 });
   assert.deepEqual((await records()).map(r => [r.record, r.decision || r.status || ""]),
     [["decision", "allow"], ["intent", ""], ["outcome", "succeeded"], ["decision", "deny"]]);
   assert.equal((await stat(`${state}/audit.jsonl`)).mode & 0o777, 0o600);

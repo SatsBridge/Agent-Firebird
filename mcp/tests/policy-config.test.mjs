@@ -50,10 +50,21 @@ for (const file of FILES) {
     assert.deepEqual([...table.keys()].sort(), tools.map(tool => tool.name).sort());
     for (const { name, annotations } of tools) {
       assert.equal(table.get(name) === "read", annotations.readOnlyHint, name);
-      assert.equal(table.get(name) === "spend", annotations.destructiveHint, name);
+      // A tick spends only through its own commit, which is judged as a spend.
+      assert.equal(table.get(name) === "spend" || name === "strategy_tick", annotations.destructiveHint, name);
     }
   });
 }
+
+test("the strategy tools that change something are enforced in both policy files", async () => {
+  for (const file of FILES) {
+    const yaml = await read(file);
+    for (const name of ["strategy_tick", "strategy_set", "strategy_pause", "strategy_resume"]) {
+      assert.match(yaml, new RegExp(`^    ${name}: \\{kind: write, mode: enforce\\}$`, "m"), `${file} ${name}`);
+    }
+    assert.match(yaml, /^    strategy_report: \{kind: read\}$/m);
+  }
+});
 
 test("the server registers the same tools without a vault", async t => {
   const names = async vault => (await serverTools(t, vault)).map(tool => tool.name).sort();
@@ -67,6 +78,6 @@ test("the live test policy differs from the default only in its budgets, the USD
     .replace(/^ {6}"0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238": .*\n/m, "")
     .replace(/^ {4}swaps:\n(?: {6}.*\n)+/m, "");
   assert.equal(live, body(base)
-    .replace("session_budget_sat: 300", "session_budget_sat: 600")
+    .replace("session_budget_sat: 1000", "session_budget_sat: 600")
     .replace("daily_budget_sat: 1000", "daily_budget_sat: 2000"));
 });

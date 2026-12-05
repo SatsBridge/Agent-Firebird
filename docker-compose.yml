@@ -40,6 +40,8 @@ services:
       - vault_data:/data
       - ./mcp/policygate.yaml:/etc/firebird/policygate.yaml:ro
       - ./mcp/tokens.yaml:/etc/firebird/tokens.yaml:ro
+      # The DCA mandate (strategy/dca.yaml). A directory: an absent file means off.
+      - ./strategy:/etc/firebird/strategy:ro
     healthcheck:
       test:
         - CMD

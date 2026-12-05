@@ -14,7 +14,7 @@ mcp:
   audit_reads: false
   limits:
     max_payment_sat: 100
-    session_budget_sat: 300
+    session_budget_sat: 1000
     daily_budget_sat: 1000
     # ask_above_sat: 50  # a larger pay_invoice asks the user
   lightning_fee_reserve: {base_sat: 5, ppm: 10000}
@@ -54,6 +54,11 @@ mcp:
     create_offer: {kind: write, max_amount_sat: 5000}
     prepare_batch: {kind: write}
     prepare_swap: {kind: write}
+    strategy_tick: {kind: write, mode: enforce}
+    strategy_set: {kind: write, mode: enforce}
+    strategy_pause: {kind: write, mode: enforce}
+    strategy_resume: {kind: write, mode: enforce}
+    strategy_report: {kind: read}
     vault_status: {kind: write}
     get_vault_balance: {kind: write}
     get_receipts: {kind: write}

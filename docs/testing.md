@@ -39,6 +39,7 @@ Use Node 24. The test command compiles TypeScript, then runs
 | `tests/vault-balance.test.mjs`, `tests/policy-balance.test.mjs` | The balances read through Helios (one block, failures, hangs) and when the guard reads them. |
 | `tests/strategy-mandate.test.mjs`, `tests/strategy-journal.test.mjs` | The DCA mandate file and its checks, the example mandate, and the journal: sums, reservations, pauses, `unknown`, cutting and a damaged file. |
 | `tests/strategy-dca.test.mjs`, `tests/strategy-report.test.mjs`, `tests/strategy-vault.test.mjs`, `tests/fixtures/dca.mjs` | The DCA tick over the real vault client and guard: a crash after each step, every recovery row, pauses and skips, changes during a tick, paper, batches that only the strategy commits, and the report with balances read without a login. |
+| `tests/strategy-binary.test.mjs`, `tests/strategy-resolve.test.mjs`, `tests/strategy-tick.test.mjs` | The strategy tools behind the real `policygate` (purchase, `replay`, an approval that cannot be asked, paper), the `strategy-resolve` command, and `scripts/strategy-tick.sh` against the HTTP server (needs bash and curl; skipped in the Docker test stage). |
 | `tests/bridge.test.mjs`, `tests/mcpb.test.mjs` | The stdio bridge against a real HTTP server and a raw one (sessions, lost and refused answers, `--check`), and the desktop bundle with a fake `docker`. |
 | `tests/client-config.test.mjs`, `tests/connect-stdio.test.mjs` | The verdict on a client's `firebird` entry without its secrets, and `scripts/connect-stdio.sh` with fake `docker` and clients. The script tests need bash and are skipped in the Docker test stage. |
 | `tests/funding.test.mjs` | The minimum deposit and the warnings of a receiving invoice, with a fake Phoenixd. |
@@ -136,12 +137,14 @@ Pass criteria:
 
 - Initialization over HTTP returns the server instructions. Without a token,
   or with a wrong one, the answer is 401.
-- With `secrets/mcp_read_token`, `tools/list` returns the five read tools; with
-  `secrets/mcp_tick_token` it returns none.
+- With `secrets/mcp_read_token`, `tools/list` returns the six read tools; with
+  `secrets/mcp_tick_token` it returns `strategy_tick` and `strategy_report`.
 - `ss -ltn` shows the published ports on `127.0.0.1` only.
 - `docker compose exec -T mcp node dist/index.js` still answers over stdio.
-- `tools/list` returns 25 tools. Without `SATSBRIDGE_URL`, `vault_status`
-  and `deploy_vault` answer that the vault is not configured.
+- `tools/list` returns 30 tools. Without `SATSBRIDGE_URL`, `vault_status`,
+  `deploy_vault` and `strategy_report` answer that the vault is not configured.
+- `scripts/strategy-tick.sh` with the smoke port exits with 1 and prints that
+  the vault is not configured.
 - Read tools work on the new wallet: `get_info` (chain `testnet3`),
   `get_balance`, `get_swap_in_address`, `list_outgoing`, `list_incoming`
   (empty), `get_incoming_by_hash` (`unknown`), `get_outgoing_by_hash`

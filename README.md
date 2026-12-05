@@ -43,7 +43,8 @@ HELIOS_EXECUTION_RPC=https://your-provider/key scripts/init-secrets.sh
 
 ## Phoenixd MCP
 
-The MCP service has 25 tools: 17 wallet tools, seven vault tools and `get_policy`.
+The MCP service has 30 tools: 17 wallet tools, seven vault tools, five
+[strategy tools](#dca-strategy) and `get_policy`.
 
 | Group | Tools |
 |---|---|
@@ -54,6 +55,7 @@ The MCP service has 25 tools: 17 wallet tools, seven vault tools and `get_policy
 | Pay | `pay_invoice` |
 | Status and history | `get_incoming_by_hash`, `get_outgoing_by_hash`, `get_outgoing_by_id`, `list_incoming`, `list_outgoing` |
 | Vault | `vault_status`, `get_vault_balance`, `prepare_batch`, `prepare_swap`, `commit`, `deploy_vault`, `get_receipts` |
+| Strategy | `strategy_tick`, `strategy_report`, `strategy_set`, `strategy_pause`, `strategy_resume` |
 
 An [operator policy](#operator-policy) checks each call and limits each spend.
 Anyone who has the MCP token has authority to spend within those limits.
@@ -76,7 +78,7 @@ small testnet values, not reviewed for real funds:
 | Limit | Default |
 |---|---|
 | One payment (`pay_invoice`) | 100 sat |
-| One MCP process, until restart | 300 sat |
+| One MCP process, until restart | 1000 sat |
 | Wallet, 24 hours | 1000 sat |
 | Lightning fee reserve, added to each spend | 5 sat + 1 % |
 | Vault batch fee (`commit`) | 100 sat |
@@ -125,8 +127,11 @@ operator policy is the same for all of them.
 | Token | Tools |
 |---|---|
 | `secrets/mcp_auth_token` | all |
-| `secrets/mcp_tick_token` | none yet; for a scheduled job |
-| `secrets/mcp_read_token` | `get_policy`, `get_info`, `get_balance`, `list_outgoing`, `get_outgoing_by_hash` |
+| `secrets/mcp_tick_token` | `strategy_tick`, `strategy_report`; for a scheduled job |
+| `secrets/mcp_read_token` | `get_policy`, `get_info`, `get_balance`, `list_outgoing`, `get_outgoing_by_hash`, `strategy_report` |
+
+An installation made before these two files needs `scripts/init-secrets.sh`
+once before the next `docker compose up`.
 
 One process serves all sessions. They share the Phoenixd client and the vault,
 so a batch that one session prepared can be committed from another. Limits:
@@ -140,6 +145,73 @@ so a batch that one session prepared can be committed from another. Limits:
 - `docker compose stop` waits up to 120 s for a payment in progress and 10 s
   for other calls.
 - `GET /health` answers without a token.
+
+### DCA strategy
+
+The vault buys a fixed amount of one token with another, once per interval,
+without a person or a model in the loop. It needs a configured vault and a
+policy whose `swaps` list the pair.
+
+The operator writes the mandate, `strategy/dca.yaml` (copy
+[`strategy/dca.example.yaml`](strategy/dca.example.yaml); the file is not in
+git). The directory is mounted read-only, and the file is read before every
+tick. No file means no DCA. The mandate only narrows: pair, largest purchase,
+shortest interval, total budget, lowest rate, end date (`valid_until`) and when
+a purchase is settled (`confirm`).
+
+| Tool | Does |
+|---|---|
+| `strategy_set` | Creates or replaces the plan: `amountIn`, `intervalMinutes`, `budget`, inside the mandate. |
+| `strategy_tick` | Settles the last purchase, then buys if one is due. |
+| `strategy_report` | Mandate, plan, state, pauses, sums, the newest ticks and the vault balances. |
+| `strategy_pause`, `strategy_resume` | Pause and lift it. A payment already started is not cancelled. |
+
+A purchase is a `prepare_swap` and a `commit` that the policy judges like those
+made by hand, with the same sats and asset budgets. No approval dialog exists
+in a tick: an `amountIn` over `ask_above` of the asset is refused. A batch of a
+tick cannot be committed by hand.
+
+Something has to call the tick. With cron:
+
+```cron
+*/5 * * * * /path/to/Agent-Firebird/scripts/strategy-tick.sh >>/var/log/firebird-tick.log 2>&1
+```
+
+The script uses `secrets/mcp_tick_token` and prints the answer. It exits with 1
+only when the call itself fails (no answer, an HTTP error or a tool error). A
+skipped tick (`reason`) and a refused or failed purchase (`tick.outcome`,
+`tick.code`) exit with 0: read the output.
+
+Recovery. A tick stays `open`, and nothing new is bought, until a receipt that
+Helios confirms (and that is final with `confirm: finalized`) closes it, or the
+fee is known to have failed. Nothing is signed again for it. A revert gives the
+budget back only when it is final.
+
+| Pause | Lifted by |
+|---|---|
+| `agent` | `strategy_resume` |
+| `failures`: three reverts or failed fee payments in a row | `strategy_resume` |
+| `mandate` (`enabled: false`), `expired` | the operator, in the file |
+| `unknown`: a tick not settled for a day | the operator, below |
+
+Close an `unknown` tick after you checked the chain and the payment; a missing
+receipt alone does not mean that it failed:
+
+```bash
+docker compose stop mcp
+docker compose run --rm --no-deps mcp node dist/strategy/resolve-cli.js USER_OP_HASH bought "what you checked"
+docker compose up -d mcp
+```
+
+Use `failed` in place of `bought` if the purchase did not happen.
+
+It writes to the vault audit log and names the sats hold that is left, for
+`holds-cli.js release`.
+
+Paper: with `commit: {mode: paper}` in the policy a tick quotes and is judged,
+but signs and pays nothing, and counts against a virtual budget. With the
+global `mode: paper` there is no quote either: it checks the schedule and the
+virtual budget, not that the swap would work.
 
 ### Separate agent user
 

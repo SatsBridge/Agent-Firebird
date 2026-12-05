@@ -386,6 +386,57 @@ A scheduled job or a read-only client no longer needs the token that can spend.
   the full token. The 16 session slots are shared, so a holder of a smaller
   token can fill them. The read set shows balances and the payment history.
 
+## DCA strategy, 2026-12-05
+
+A standing purchase that runs without a person or a model: a mandate file of the
+operator (read-only mount), a journal in `/data/policy/dca.json`, and a tick
+that goes through the same policy as a swap by hand.
+
+- The mandate only narrows. It is read again before the reservation, before the
+  signature and before the payment. The pause is checked in the same journal
+  change that marks the payment as started.
+- At most one purchase per slot. A tick that is not settled blocks the next one
+  and is never signed again. Its batch belongs to the strategy: `commit` by
+  hand is refused.
+- Settled only by a receipt that Helios confirms, or by a failed fee. A revert
+  that is not final keeps its budget. After a day a tick is `unknown` and only
+  `strategy-resolve` closes it, with an audit entry.
+- A review by a second model before the commit found two defects, both fixed
+  with a test: settling several ticks kept positions across a cut of the
+  journal and could close another tick; a pause stored between the last check
+  and the payment was ignored.
+
+Limits:
+
+- No second purchase holds only while the backend sends an operation after
+  `signed && paid` and does not take the payment of an expired invoice.
+- `min_rate` is static: after a price move the DCA stops on refusals, or the
+  floor protects less.
+- The tick token cannot change a plan or spend outside the mandate. It is no
+  boundary against whoever reads `secrets/`, edits the mandate or runs Docker.
+- `valid_until` does not show that a person reads the reports.
+- Prepared batches live in memory. After a restart the same operation can be
+  repeated only by a new `prepare_batch` by hand with the same calls, if the
+  backend returns the same operation.
+
+Verified on 2026-12-05 before the commit:
+
+- Unit and MCP tests in the Docker test stage: 641 pass, 7 skipped (the script
+  tests, which pass on the host). Lines of the strategy modules 100%.
+- Compose smoke: `mcp` passed (30, 6 and 2 tools for the three tokens, 401
+  without one, the tick script fails without a vault). `helios` of the smoke
+  project, on a new volume and a public RPC, did not become healthy.
+- Live on Sepolia and testnet3 with `confirm: finalized`: three purchases of
+  1 USDC through `scripts/strategy-tick.sh`, each for a 10 sat fee, and then
+  the skip `budget`. `mcp` was restarted between the first `commit` and its
+  final receipt; the next tick answered `open_tick`, and there were three fee
+  payments for three ticks. USDC of the vault fell by exactly 3, and WETH rose
+  by more than the sum of the `minimumOut`. A purchase closed 16-20 minutes
+  after it started, when its block was final. Transactions
+  `0x57af09f2f0ef2382d4d66d0df1e3e0a7748d808d37ed0573f0d2d8306bb33553`,
+  `0xb92af50909473a5c165cc0d81e5520c33add8ace3c72495dc2c0b18b1ad39fcb` and
+  `0x4cd0a26853458c1efccd2d692831375c2bc91e400c33a6ba84763c7aad1cbe65`.
+
 ## Chain checks of the vault, 2026-12-04
 
 The vault now reads the Safe state and the deployment through Helios before
