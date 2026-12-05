@@ -1,0 +1,100 @@
+// What the DCA bought, what it reserves and why it is paused. One writer only:
+// the holder of the spend lock.
+import { z } from "zod";
+import { readOptional, writeAtomic } from "../policy/ledger.js";
+import { planSchema } from "./mandate.js";
+
+const KEPT_TICKS = 200;
+const FAILURES_TO_PAUSE = 3;
+
+const units = z.string().regex(/^\d+$/);
+const time = z.number().int().nonnegative();
+const outcomeSchema = z.enum(["open", "bought", "reverted", "not_bought", "refused", "paper", "unknown"]);
+export type Outcome = z.infer<typeof outcomeSchema>;
+const tickSchema = z.object({
+  at: time, mandateId: z.string(), mode: z.enum(["enforce", "observe", "paper"]), amountIn: units, outcome: outcomeSchema,
+  code: z.string().optional(), reason: z.string().optional(), userOpHash: z.string().optional(), paymentHash: z.string().optional(),
+  decisionId: z.string().optional(), paymentStarted: z.boolean().optional(), feeSat: z.number().optional(),
+  expectedOut: units.optional(), minimumOut: units.optional(), txHash: z.string().optional(), refundPending: z.boolean().optional(),
+}).strict();
+export type Tick = z.infer<typeof tickSchema>;
+const accountSchema = z.object({ spent: units, paper: units, buys: time, guaranteedOut: units, nextEligibleAt: time }).strict();
+export type Account = z.infer<typeof accountSchema>;
+const stateSchema = z.object({
+  version: z.literal(1), plan: planSchema.optional(),
+  paused: z.object({ agent: time.optional(), failures: time.optional() }).strict(),
+  failures: time, lastTickAt: time.optional(), safe: z.string().optional(),
+  mandates: z.record(z.string(), accountSchema), ticks: z.array(tickSchema),
+}).strict();
+export type State = z.infer<typeof stateSchema>;
+
+const empty = (): Account => ({ spent: "0", paper: "0", buys: 0, guaranteedOut: "0", nextEligibleAt: 0 });
+const add = (a: string, b: string) => String(BigInt(a) + BigInt(b));
+const unsettled = (tick: Tick) => tick.outcome === "open" || tick.outcome === "unknown" || tick.refundPending === true;
+
+/** The sums of one mandate id, made on first use. */
+export const mandateOf = (state: State, id: string): Account => state.mandates[id] ??= empty();
+
+/** What the budget of a mandate already holds: spent and reserved. */
+export function committed(state: State, mandateId: string): bigint {
+  return state.ticks.filter(tick => tick.mandateId === mandateId && tick.mode !== "paper" && unsettled(tick))
+    .reduce((sum, tick) => sum + BigInt(tick.amountIn), BigInt(state.mandates[mandateId]?.spent ?? 0));
+}
+
+/** The outcome of a tick. An unknown one closes only by `resolve`; a held revert only turns into a purchase. */
+export function close(state: State, tick: Tick, outcome: Exclude<Outcome, "open">, patch: Partial<Tick> = {}): void {
+  const late = tick.outcome === "reverted" && tick.refundPending === true && outcome === "bought";
+  if (tick.outcome !== "open" && !late) throw new Error("The tick is already closed.");
+  Object.assign(tick, patch, { outcome });
+  if (late) delete tick.refundPending;
+  const account = mandateOf(state, tick.mandateId);
+  if (outcome === "paper") account.paper = add(account.paper, tick.amountIn);
+  if (outcome === "bought") {
+    account.spent = add(account.spent, tick.amountIn);
+    account.guaranteedOut = add(account.guaranteedOut, tick.minimumOut ?? "0");
+    account.buys++;
+    state.failures = 0;
+  } else if (outcome === "reverted" || (outcome === "not_bought" && tick.code === "payment_failed")) {
+    if (++state.failures >= FAILURES_TO_PAUSE) state.paused.failures ??= tick.at;
+  }
+}
+
+/** The word of a person about an unknown tick. */
+export function resolve(state: State, userOpHash: string, verdict: "bought" | "failed"): Tick {
+  const tick = state.ticks.find(item => item.userOpHash?.toLowerCase() === userOpHash.toLowerCase());
+  if (tick?.outcome !== "unknown") throw new Error("No unknown tick has this userOpHash.");
+  tick.outcome = "open";
+  close(state, tick, verdict === "bought" ? "bought" : "not_bought", { code: "resolved" });
+  return tick;
+}
+
+function trim(ticks: Tick[]): Tick[] {
+  let surplus = ticks.filter(tick => !unsettled(tick)).length - KEPT_TICKS;
+  return surplus > 0 ? ticks.filter(tick => unsettled(tick) || surplus-- <= 0) : ticks;
+}
+
+export class Journal {
+  private queue: Promise<unknown> = Promise.resolve();
+
+  constructor(private readonly file: string) {}
+
+  /** Throws for a file that cannot be read in full. */
+  async read(): Promise<State> {
+    const text = await readOptional(this.file);
+    if (text === undefined) return { version: 1, paused: {}, failures: 0, mandates: {}, ticks: [] };
+    return stateSchema.parse(JSON.parse(text));
+  }
+
+  /** Changes run one by one. Keep the edit short: no network call belongs in it. */
+  change<T>(edit: (state: State) => T): Promise<T> {
+    const result = this.queue.then(async () => {
+      const state = await this.read();
+      const value = edit(state);
+      state.ticks = trim(state.ticks);
+      await writeAtomic(this.file, JSON.stringify(state));
+      return value;
+    });
+    this.queue = result.catch(() => {});
+    return result;
+  }
+}

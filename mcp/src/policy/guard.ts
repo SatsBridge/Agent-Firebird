@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { loadTokens, tokensPath } from "../tokens.js";
 import { InputError, PaymentFailedError, type PaymentSent, type PhoenixdClient } from "../phoenixd/client.js";
 import type { ChainBalances } from "../vault/chain.js";
-import type { VaultClient } from "../vault/client.js";
+import type { Owner, VaultClient } from "../vault/client.js";
 import { DEFAULT_SLIPPAGE_BPS, swapsOf, type SnapshotQuote, type SwapPlan, type SwapRequest } from "../vault/swap.js";
 import type { WireCall } from "../vault/security.js";
 import { APPROVAL_MS, ApprovalNeeded, Questions, type Approval } from "./approval.js";
@@ -19,6 +19,8 @@ export type GuardedCall = {
   tool: string; kind: Kind; args: Record<string, unknown>; tools: string[]; approval?: Approval;
   /** The accAbstOpK1 of the batch that commit or deploy_vault signs and pays. Set by the guard. */
   batch?: string;
+  /** Set only inside the server: whose batch commit may sign. */
+  owner?: Owner;
 };
 export type Context = {
   /** The arguments as judged. */
@@ -104,6 +106,8 @@ export class PolicyGuard implements Guard {
 
   close(): void { this.lock?.release(); }
 
+  spendEnabled(): boolean { return this.lock?.held() ?? false; }
+
   private serialize<T>(work: () => Promise<T>): Promise<T> {
     const result = this.queue.then(work);
     this.queue = result.catch(() => {});
@@ -152,8 +156,12 @@ export class PolicyGuard implements Guard {
   }
 
   // A deployment is prepared before it is judged: the policy needs its fee and gas.
-  private async batchOf({ tool, args }: GuardedCall): Promise<string | undefined> {
-    if (tool === "commit") return String(args.accAbstOpK1);
+  private async batchOf({ tool, args, owner }: GuardedCall): Promise<string | undefined> {
+    if (tool === "commit") {
+      const k1 = String(args.accAbstOpK1);
+      this.options.vault?.requireOwner(k1, owner);
+      return k1;
+    }
     if (tool !== "deploy_vault") return undefined;
     if (!this.options.vault) throw new VaultError(NOT_CONFIGURED);
     if (!this.lock?.held()) throw new PolicyDenied("spend_lock", "", "another process holds the spend lock, so this one cannot spend");
@@ -401,7 +409,7 @@ export class PolicyGuard implements Guard {
 
   async describe(): Promise<unknown> {
     const policy = await loadPolicy(this.options.config);
-    const spend_enabled = this.lock?.held() ?? false;
+    const spend_enabled = this.spendEnabled();
     if (!policy) return { error: "the policy configuration cannot be read", spend_enabled };
     const paper = policy.mode === "paper";
     const ledger = paper ? this.paper : this.ledger;

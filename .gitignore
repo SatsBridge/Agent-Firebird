@@ -14,3 +14,5 @@ dist/
 /PROMPT.md
 # Claude Code personal settings.
 /.claude/settings.local.json
+# The DCA mandate of this installation.
+/strategy/dca.yaml

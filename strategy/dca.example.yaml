@@ -1,0 +1,13 @@
+# DCA mandate: copy to strategy/dca.yaml (not in git). Without that file there
+# is no DCA. It is read before every tick, and it only narrows: the operator
+# policy still judges each swap. Amounts are base units, as strings.
+id: usdc-weth-1  # a new id starts a new budget
+enabled: true  # false pauses
+token_in: "0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238"  # USDC
+token_out: "0xfFf9976782d46CC05630D1f6eBAb18b2324d6B14"  # WETH
+max_amount: "1000000"  # per purchase
+min_interval_minutes: 60
+total_budget: "20000000"  # over the whole mandate
+min_rate: {in: "1000000", out: "20000000000000"}  # lowest accepted price
+confirm: finalized  # finalized or verified: when a purchase is settled
+valid_until: "2026-12-12T00:00:00Z"

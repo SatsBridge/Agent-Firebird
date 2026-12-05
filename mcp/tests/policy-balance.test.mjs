@@ -18,7 +18,7 @@ async function setup(t) {
   await writeFile(paths.config, policy.replace("assets:\n", `assets:\n      "${TOKEN}": {max_batch: "1", max_daily: "1"}\n      "${IDLE}": {max_batch: "1", max_daily: "1"}\n`));
   const batch = { paymentHash: HASH, feeSat: 10, paid: false, attempted: false, signed: false, safe: SAFE, userOpHash: `0x${"aa".repeat(32)}`, calls, gas: {} };
   const reads = [];
-  const vault = { batch, session: { current: undefined }, peek: () => ({ ...batch }),
+  const vault = { batch, session: { current: undefined }, requireOwner: () => {}, peek: () => ({ ...batch }),
     balances: async (safe, tokens) => { reads.push([safe, tokens]); return CHAIN; } };
   const engine = fakeEngine(), phoenixd = fakePhoenixd();
   const guard = await createGuard({ engine, phoenixd, vault, config: paths.config, stateDir: paths.state });

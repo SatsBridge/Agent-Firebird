@@ -60,7 +60,7 @@ function fakeVault() {
   const add = (k1, userOpHash, paymentHash = HASH) => batches.set(k1, { feeSat: 10, paymentHash, paid: false, attempted: false,
     signed: false, safe: SAFE, userOpHash, calls: CALLS, gas: GAS });
   add(HASH, OP);
-  return { batches, add, batch: batches.get(HASH), peek: k1 => {
+  return { batches, add, batch: batches.get(HASH), requireOwner: () => {}, peek: k1 => {
     const batch = batches.get(k1);
     if (!batch) throw new Error("gone");
     return { ...batch };

@@ -10,7 +10,7 @@ import { PhoenixdClient, PaymentFailedError } from "../phoenixd/client.js";
 import { loadPolicy } from "../policy/engine.js";
 import { policyPaths } from "../policy/paths.js";
 import { loadTokens, tokensPath, type Token } from "../tokens.js";
-import { ChainVerifier, type ChainBalances, type Holding, type ReportedReceipt, type SafeCheck } from "./chain.js";
+import { ChainVerifier, type ChainBalances, type Holding, type Holdings, type ReportedReceipt, type SafeCheck } from "./chain.js";
 import { ownUrl, serviceUrl, VaultError } from "./lnurl.js";
 import { VAULT_INSTANCES, VaultSession, type Snapshot, type VaultInstance } from "./session.js";
 import { planSwap, quoteSwaps, type Swap, type SwapPlan, type SwapRequest } from "./swap.js";
@@ -35,9 +35,17 @@ type Batch = {
   response: Prepared; session: Snapshot; calls: WireCall[]; paymentHash: string;
   feeSat: number; preparedAt: number; expiresAt: number; attempted: boolean; paid: boolean;
   signature?: "requested" | "done";
+  /** Only this owner commits the batch, and only once. */
+  owner?: Owner | undefined; used?: boolean;
   inFlight?: Promise<unknown> | undefined;
 };
-export type CommitGate = { decisionId?: string; authorize?: () => Promise<void> };
+export type Owner = "strategy";
+export type CommitGate = {
+  decisionId?: string; authorize?: () => Promise<void>; owner?: Owner;
+  /** Last step before a payment. If it fails, nothing is paid. */
+  beforePayment?: () => Promise<void>;
+};
+const OWNED = "This operation belongs to the strategy: only its tick commits it, and only once. A batch by hand is not committed by the strategy.";
 const COMPLETED = "Operation already completed; it is not signed or paid again. Check get_receipts for the userOpHash from the prepare response, and audit.jsonl; neither is guaranteed to hold the receipt.";
 const receiptSchema = z.object({ receiptType: z.literal("userOp"), receipt: z.object({
   userOpHash: hash, success: z.boolean(), actualGasUsed: uint, actualGasCost: uint,
@@ -212,8 +220,12 @@ export class VaultClient {
   quotes(swaps: readonly Swap[]) {
     return quoteSwaps(this.chain, swaps);
   }
-  async prepareSwap({ calls, expectedOut, minimumOut, feeTier, deadline, quoteBlock }: SwapPlan) {
-    return { ...await this.prepare(calls), expectedOut, minimumOut, feeTier, deadline: new Date(deadline * 1000).toISOString(), quoteBlock };
+  /** For the strategy report, like balances. */
+  holdingsOf(safe: string, tokens: readonly string[]): Promise<Holdings> {
+    return this.chain.holdings(address.parse(safe), tokens.map(token => address.parse(token)));
+  }
+  async prepareSwap({ calls, expectedOut, minimumOut, feeTier, deadline, quoteBlock }: SwapPlan, owner?: Owner) {
+    return { ...await this.prepare(calls, owner), expectedOut, minimumOut, feeTier, deadline: new Date(deadline * 1000).toISOString(), quoteBlock };
   }
   async balance(requested: readonly string[] = []) {
     const session = await this.session.login();
@@ -239,7 +251,7 @@ export class VaultClient {
       this.batches.delete(key);
     }
   }
-  async prepare(calls: WireCall[]) {
+  async prepare(calls: WireCall[], owner?: Owner) {
     const checked = z.array(wireCall).min(1).max(20).parse(calls);
     // Bound retained state without ever evicting an attempted payment.
     for (const [key, batch] of this.batches) {
@@ -271,7 +283,7 @@ export class VaultClient {
     if (this.batches.has(key)) throw new VaultError("Operation already prepared. Use its existing commit identifier.");
     const expiresAt = Math.min(invoiceDeadline(response.feeInvoiceLn), Date.now() + 300_000) - 5000;
     const batch: Batch = { response, session, calls: checked, paymentHash: invoice.paymentHash,
-      preparedAt: Date.now(), expiresAt, feeSat: Math.ceil(invoice.amount! / 1000), attempted: false, paid: false };
+      preparedAt: Date.now(), expiresAt, feeSat: Math.ceil(invoice.amount! / 1000), attempted: false, paid: false, owner };
     this.requireCapacity();
     this.batches.set(key, batch);
     this.session.token = response.authToken;
@@ -363,6 +375,11 @@ export class VaultClient {
     if (!batch) throw new VaultError("Unknown prepared operation. After a restart, reconcile audit.jsonl, get_outgoing_by_hash and get_receipts before preparing again.");
     return { key, batch };
   }
+  /** Throws if the batch is not for this caller. An unknown one is refused later. */
+  requireOwner(k1: string, owner?: Owner): void {
+    const batch = this.batches.get(k1.replace(/^0x/, "").toLowerCase());
+    if (batch && batch.owner !== owner) throw new VaultError(OWNED);
+  }
   peek(k1: string) {
     const { feeSat, paymentHash, paid, attempted, signature, response, session, calls } = this.find(k1).batch;
     const op = response.userOp;
@@ -378,6 +395,11 @@ export class VaultClient {
   }
   async commit(k1: string, waitMs = 30_000, gate: CommitGate = {}): Promise<unknown> {
     const { key, batch } = this.find(k1);
+    this.requireOwner(k1, gate.owner);
+    if (batch.owner) {
+      if (batch.used) throw new VaultError(OWNED);
+      batch.used = true;
+    }
     batch.inFlight ??= this.runCommit(key, batch, waitMs, gate).catch((error: unknown) => {
       if (!batch.signature) throw error;
       const reason = error instanceof VaultError ? error.message : "Commit failed. Reconcile before preparing again.";
@@ -385,7 +407,7 @@ export class VaultClient {
     }).finally(() => { batch.inFlight = undefined; });
     return batch.inFlight;
   }
-  private async runCommit(key: string, batch: Batch, waitMs: number, { decisionId, authorize }: CommitGate): Promise<unknown> {
+  private async runCommit(key: string, batch: Batch, waitMs: number, { decisionId, authorize, beforePayment }: CommitGate): Promise<unknown> {
     const { response } = batch;
     validatePrepared(response, batch.session.safe, batch.session.address, batch.calls, this.options.base);
     const base = { accAbstOpK1: response.accAbstOpK1, userOpHash: response.userOpHash, paymentHash: batch.paymentHash };
@@ -412,6 +434,7 @@ export class VaultClient {
         batch.signature = "done";
         await this.audit({ ...traced, type: "commit.payment_intent" });
         await authorize?.();
+        await beforePayment?.();
         batch.attempted = true;
         try {
           const sent = await this.phoenixd.payInvoice(response.feeInvoiceLn);

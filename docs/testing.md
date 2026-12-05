@@ -37,6 +37,8 @@ Use Node 24. The test command compiles TypeScript, then runs
 | `tests/policy-evm-binary.test.mjs` | The real `policygate`, server and vault against a fake lnurl2evm: refusal before the backend, a held transfer, a policy tightened after `prepare_batch`, two commits against one daily budget, a batch above `ask_above`, `replay`. |
 | `tests/swap.test.mjs`, `tests/swap-binary.test.mjs` | Swap calldata against the vectors shared with the policy engine, quotes against a fake Helios, and swaps through the real `policygate`: refusals, quotes again at `commit`, holds, `replay`. |
 | `tests/vault-balance.test.mjs`, `tests/policy-balance.test.mjs` | The balances read through Helios (one block, failures, hangs) and when the guard reads them. |
+| `tests/strategy-mandate.test.mjs`, `tests/strategy-journal.test.mjs` | The DCA mandate file and its checks, the example mandate, and the journal: sums, reservations, pauses, `unknown`, cutting and a damaged file. |
+| `tests/strategy-dca.test.mjs`, `tests/strategy-report.test.mjs`, `tests/strategy-vault.test.mjs`, `tests/fixtures/dca.mjs` | The DCA tick over the real vault client and guard: a crash after each step, every recovery row, pauses and skips, changes during a tick, paper, batches that only the strategy commits, and the report with balances read without a login. |
 | `tests/bridge.test.mjs`, `tests/mcpb.test.mjs` | The stdio bridge against a real HTTP server and a raw one (sessions, lost and refused answers, `--check`), and the desktop bundle with a fake `docker`. |
 | `tests/client-config.test.mjs`, `tests/connect-stdio.test.mjs` | The verdict on a client's `firebird` entry without its secrets, and `scripts/connect-stdio.sh` with fake `docker` and clients. The script tests need bash and are skipped in the Docker test stage. |
 | `tests/funding.test.mjs` | The minimum deposit and the warnings of a receiving invoice, with a fake Phoenixd. |
@@ -109,6 +111,7 @@ docker run --rm --network none -v "$PWD/mcp/tests:/app/tests:ro" \
   -v "$PWD/mcp/policygate.yaml:/app/policygate.yaml:ro" \
   -v "$PWD/mcp/tokens.yaml:/app/tokens.yaml:ro" \
   -v "$PWD/mcp/policygate.e2e.yaml:/app/policygate.e2e.yaml:ro" \
+  -v "$PWD/mcp/mcpb:/app/mcpb:ro" -v "$PWD/strategy:/strategy:ro" \
   firebird-mcp-test npm test
 ```
 
