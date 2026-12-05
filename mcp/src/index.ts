@@ -17,7 +17,7 @@ try {
   const { binary, config, stateDir } = policyPaths(process.env);
   const guard = await createGuard({ engine: new PagEngine({ binary, config }), phoenixd: client, vault, config, stateDir });
   if (options) {
-    const server = await startHttp({ ...options, createServer: activity => createServer(client, vault, guard, activity) });
+    const server = await startHttp({ ...options, createServer: (activity, scope) => createServer(client, vault, guard, activity, scope) });
     const stop = () => {
       void server.close().finally(() => {
         vault?.close();

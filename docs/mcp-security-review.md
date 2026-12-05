@@ -372,6 +372,20 @@ and `Origin`, two sessions with 16 tools and the read calls, listener on
 loopback only, `docker compose exec` stdio still answers, exit code 0 on stop.
 Not run: live E2E and a live vault flow.
 
+## HTTP tool sets, 2026-12-05
+
+A scheduled job or a read-only client no longer needs the token that can spend.
+
+- Two more secrets, `mcp_tick_token` and `mcp_read_token`. Without a file the
+  set does not exist; an empty file or two equal tokens stop the start.
+- The token selects the set. Tools outside it are disabled in the server, so
+  they are neither listed nor callable. The policy still receives the full tool
+  list and judges each call the same way for every token.
+- A session answers only the set that opened it; another token gets 404.
+- Not a boundary against the host: whoever reads `secrets/` or uses Docker has
+  the full token. The 16 session slots are shared, so a holder of a smaller
+  token can fill them. The read set shows balances and the payment history.
+
 ## Chain checks of the vault, 2026-12-04
 
 The vault now reads the Safe state and the deployment through Helios before

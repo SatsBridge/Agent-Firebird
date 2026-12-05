@@ -46,7 +46,8 @@ the server [ask the user](#approval)); the limits are in the
 ## Usage
 
 See the [root README](../README.md#phoenixd-mcp) for startup and MCP client
-configuration. Anyone who has the MCP token can spend within the policy limits.
+configuration. Anyone who has the MCP token can spend within the policy limits;
+the tick and read tokens open only [their own tools](../README.md#connect-over-http).
 Anyone who can start a process in the container can go around the policy. No tool signs a caller-provided LNURL
 challenge; only the vault asks Phoenixd for signatures.
 

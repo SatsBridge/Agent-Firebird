@@ -26,10 +26,10 @@ function fakes() {
   return { seen, client, vault };
 }
 
-async function start(t, options = {}) {
+async function start(t, options = {}, guard = openGuard) {
   const { seen, client, vault } = fakes();
   const server = await startHttp({
-    createServer: activity => createServer(client, vault, openGuard, activity),
+    createServer: (activity, scope) => createServer(client, vault, guard, activity, scope),
     token, host: "127.0.0.1", port: 0, drainMs: 100, paymentDrainMs: 2000, ...options,
   });
   t.after(() => server.close());
@@ -45,24 +45,41 @@ async function start(t, options = {}) {
     ...(body === undefined ? {} : { body: typeof body === "string" ? body : JSON.stringify(body) }),
     signal: AbortSignal.timeout(3000),
   });
-  const open = async () => {
-    const response = await send(initialize);
+  const open = async (auth = `Bearer ${token}`) => {
+    const response = await send(initialize, { auth });
     assert.equal(response.status, 200);
     const session = response.headers.get("mcp-session-id");
     assert.ok(session);
     await response.text();
-    assert.equal((await send({ jsonrpc: "2.0", method: "notifications/initialized" }, { session })).status, 202);
+    assert.equal((await send({ jsonrpc: "2.0", method: "notifications/initialized" }, { session, auth })).status, 202);
     return session;
   };
   let id = 1;
-  const rpc = async (session, method, params = {}) => {
-    const response = await send({ jsonrpc: "2.0", id: ++id, method, params }, { session });
+  const rpc = async (session, method, params = {}, auth = `Bearer ${token}`) => {
+    const response = await send({ jsonrpc: "2.0", id: ++id, method, params }, { session, auth });
     assert.equal(response.status, 200);
     return message(await response.text());
   };
-  const call = (session, name, args = {}) => rpc(session, "tools/call", { name, arguments: args });
-  return { server, url, send, open, rpc, call, seen };
+  const call = (session, name, args = {}, auth) => rpc(session, "tools/call", { name, arguments: args }, auth);
+  // One request of the 2026-07-28 revision.
+  const modern = async (auth, method, params = {}) => {
+    const response = await send({ jsonrpc: "2.0", id: ++id, method, params: { ...params, _meta } },
+      { auth, headers: { "mcp-protocol-version": "2026-07-28", "mcp-method": method, ...(params.name ? { "mcp-name": params.name } : {}) } });
+    return message(await response.text());
+  };
+  return { server, url, send, open, rpc, call, modern, seen };
 }
+
+const _meta = {
+  "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+  "io.modelcontextprotocol/clientInfo": { name: "test", version: "1" },
+  "io.modelcontextprotocol/clientCapabilities": {},
+};
+const tickToken = "tick-token-0123456789";
+const readToken = "read-token-0123456789";
+const bearer = value => `Bearer ${value}`;
+const READ_TOOLS = ["get_balance", "get_info", "get_outgoing_by_hash", "get_policy", "list_outgoing"];
+const names = answer => answer.result.tools.map(tool => tool.name).sort();
 
 const message = text => JSON.parse(text.startsWith("{") ? text : text.split("\n").filter(line => line.startsWith("data:")).at(-1).slice(5));
 
@@ -173,11 +190,8 @@ test("an idle session is closed, a session with a request in progress is not", a
 
 test("requests of the 2026-07-28 revision are served without a session", async t => {
   const { send } = await start(t);
-  const response = await send({ jsonrpc: "2.0", id: 1, method: "tools/list", params: { _meta: {
-    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-    "io.modelcontextprotocol/clientInfo": { name: "test", version: "1" },
-    "io.modelcontextprotocol/clientCapabilities": {},
-  } } }, { headers: { "mcp-protocol-version": "2026-07-28", "mcp-method": "tools/list" } });
+  const response = await send({ jsonrpc: "2.0", id: 1, method: "tools/list", params: { _meta } },
+    { headers: { "mcp-protocol-version": "2026-07-28", "mcp-method": "tools/list" } });
   assert.equal(response.status, 200);
   assert.equal(message(await response.text()).result.tools.length, 25);
 });
@@ -211,12 +225,80 @@ for (const [name, tool, options, min, max] of [
   });
 }
 
+test("the read token lists exactly the five read tools", async t => {
+  const { open, rpc, modern } = await start(t, { tickToken, readToken });
+  const auth = bearer(readToken);
+  assert.deepEqual(names(await rpc(await open(auth), "tools/list", {}, auth)), READ_TOOLS);
+  assert.deepEqual(names(await modern(auth, "tools/list")), READ_TOOLS);
+  assert.deepEqual(names(await modern(bearer(tickToken), "tools/list")), []);
+  assert.equal(names(await modern(bearer(token), "tools/list")).length, 25);
+});
+
+test("a tool outside the set of a token cannot be called", async t => {
+  const { open, call, modern, seen } = await start(t, { tickToken, readToken });
+  for (const auth of [bearer(readToken), bearer(tickToken)]) {
+    const session = await open(auth);
+    for (const [name, args] of [["pay_invoice", { invoice: "lntb1" }], ["vault_status", {}]]) {
+      for (const answer of [await call(session, name, args, auth), await modern(auth, "tools/call", { name, arguments: args })]) {
+        assert.ok(answer.error || answer.result.isError, `${auth} ${name}`);
+      }
+    }
+  }
+  assert.deepEqual(seen, []);
+});
+
+test("the policy sees every tool for each token", async t => {
+  const lists = [];
+  const guard = { ...openGuard, run: (call, work) => { lists.push(call.tools); return openGuard.run(call, work); } };
+  const { modern } = await start(t, { readToken }, guard);
+  for (const auth of [bearer(token), bearer(readToken)]) await modern(auth, "tools/call", { name: "get_balance", arguments: {} });
+  assert.equal(lists.length, 2);
+  assert.equal(lists[0].length, 25);
+  assert.deepEqual(lists[1], lists[0]);
+});
+
+test("a session belongs to the token that opened it", async t => {
+  const { send, open, rpc } = await start(t, { readToken });
+  const list = { jsonrpc: "2.0", id: 50, method: "tools/list" };
+  for (const [owner, other] of [[bearer(token), bearer(readToken)], [bearer(readToken), bearer(token)]]) {
+    const session = await open(owner);
+    for (const options of [{ session, auth: other }, { session, auth: other, method: "GET" }, { session, auth: other, method: "DELETE" }]) {
+      assert.equal((await send(options.method ? undefined : list, options)).status, 404, options.method ?? "POST");
+    }
+    assert.ok((await rpc(session, "tools/list", {}, owner)).result.tools);
+  }
+});
+
+test("without tick and read tokens only the full token passes", async t => {
+  const { send } = await start(t);
+  for (const value of [tickToken, readToken, "", "undefined"]) {
+    assert.equal((await send(initialize, { auth: bearer(value) })).status, 401, value);
+  }
+  assert.equal((await send(initialize)).status, 200);
+});
+
+test("equal or empty tokens refuse to start", async () => {
+  const base = { createServer: () => ({}), token, host: "127.0.0.1", port: 0 };
+  for (const extra of [{ tickToken: token }, { readToken: token }, { tickToken, readToken: tickToken }, { tickToken: "" }, { readToken: "" }]) {
+    await assert.rejects(startHttp({ ...base, ...extra }).then(server => server.close()), JSON.stringify(extra));
+  }
+});
+
 test("transport selection and HTTP settings come from the environment", () => {
   const read = () => `${token}\n`;
+  const none = () => undefined;
+  assert.deepEqual(httpOptions({ MCP_TRANSPORT: "http" }, read, name => `${name}-value\n`),
+    { token, host: "127.0.0.1", port: 8790, tickToken: "mcp_tick_token-value", readToken: "mcp_read_token-value" });
+  assert.deepEqual(httpOptions({ MCP_TRANSPORT: "http" }, read, name => name === "mcp_read_token" ? "r" : undefined),
+    { token, host: "127.0.0.1", port: 8790, readToken: "r" });
+  assert.throws(() => httpOptions({ MCP_TRANSPORT: "http" }, read, () => " \n"));
+  assert.throws(() => httpOptions({ MCP_TRANSPORT: "http" }, read, () => { throw new Error("EACCES"); }));
   assert.equal(httpOptions({}, read), undefined);
   assert.equal(httpOptions({ MCP_TRANSPORT: "stdio" }, read), undefined);
+  // The container of the tests has no /run/secrets, so neither file exists.
   assert.deepEqual(httpOptions({ MCP_TRANSPORT: "http" }, read), { token, host: "127.0.0.1", port: 8790 });
-  assert.deepEqual(httpOptions({ MCP_TRANSPORT: "http", MCP_HTTP_HOST: "0.0.0.0", MCP_ALLOWED_HOSTS: " a:1, B:2 ," }, read),
+  assert.deepEqual(httpOptions({ MCP_TRANSPORT: "http" }, read, none), { token, host: "127.0.0.1", port: 8790 });
+  assert.deepEqual(httpOptions({ MCP_TRANSPORT: "http", MCP_HTTP_HOST: "0.0.0.0", MCP_ALLOWED_HOSTS: " a:1, B:2 ," }, read, none),
     { token, host: "0.0.0.0", port: 8790, allowedHosts: ["a:1", "b:2"] });
   assert.throws(() => httpOptions({ MCP_TRANSPORT: "sse" }, read));
   assert.throws(() => httpOptions({ MCP_TRANSPORT: "http" }, () => " \n"));

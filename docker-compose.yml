@@ -62,6 +62,8 @@ services:
     secrets:
       - phoenixd_password
       - mcp_auth_token
+      - mcp_tick_token
+      - mcp_read_token
     read_only: true
     cap_drop:
       - ALL
@@ -337,6 +339,10 @@ secrets:
     file: ./secrets/eth_wallet_key
   mcp_auth_token:
     file: ./secrets/mcp_auth_token
+  mcp_tick_token:
+    file: ./secrets/mcp_tick_token
+  mcp_read_token:
+    file: ./secrets/mcp_read_token
   phoenixd_password:
     file: ./secrets/phoenixd_password
   phoenixd_password_limited:

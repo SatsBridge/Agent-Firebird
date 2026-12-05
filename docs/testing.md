@@ -131,8 +131,10 @@ image names in an extra Compose file.
 
 Pass criteria:
 
-- Initialization over HTTP returns the server instructions. Without the token,
+- Initialization over HTTP returns the server instructions. Without a token,
   or with a wrong one, the answer is 401.
+- With `secrets/mcp_read_token`, `tools/list` returns the five read tools; with
+  `secrets/mcp_tick_token` it returns none.
 - `ss -ltn` shows the published ports on `127.0.0.1` only.
 - `docker compose exec -T mcp node dist/index.js` still answers over stdio.
 - `tools/list` returns 25 tools. Without `SATSBRIDGE_URL`, `vault_status`

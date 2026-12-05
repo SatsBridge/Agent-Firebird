@@ -30,8 +30,9 @@ docker compose ps                  # phoenixd, helios and mcp become healthy
 
 `scripts/setup-mcp.sh` does this for the `mcp` service and its dependencies: it
 makes `.env` and missing secrets, builds and starts. It works from any
-directory. In an existing checkout run it once: it adds
-`secrets/mcp_auth_token` and keeps the other secrets.
+directory. In an existing checkout run `scripts/init-secrets.sh` again before
+`docker compose up`: it adds the missing token files and keeps the other
+secrets.
 
 To use your own Sepolia execution RPC (it must support `eth_getProof`), set it
 before the first run:
@@ -116,6 +117,16 @@ The client keeps a copy of the token in its configuration, and the command
 line of `claude mcp add` shows it to local users while it runs. To make a new token,
 delete `secrets/mcp_auth_token`, run `scripts/init-secrets.sh`, recreate `mcp`
 (`docker compose up -d --force-recreate mcp`) and run `scripts/connect-mcp.sh`.
+
+Each token file opens its own set of tools. A tool outside the set is neither
+listed nor callable, and a session answers only the token that opened it. The
+operator policy is the same for all of them.
+
+| Token | Tools |
+|---|---|
+| `secrets/mcp_auth_token` | all |
+| `secrets/mcp_tick_token` | none yet; for a scheduled job |
+| `secrets/mcp_read_token` | `get_policy`, `get_info`, `get_balance`, `list_outgoing`, `get_outgoing_by_hash` |
 
 One process serves all sessions. They share the Phoenixd client and the vault,
 so a batch that one session prepared can be committed from another. Limits:

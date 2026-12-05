@@ -8,6 +8,8 @@
 #   phoenixd_password          full-access phoenixd API password (random)
 #   phoenixd_password_limited  limited-access phoenixd API password (random)
 #   mcp_auth_token             bearer token of the MCP HTTP endpoint (random)
+#   mcp_tick_token             MCP token of the tick tool set (random)
+#   mcp_read_token             MCP token of the read tool set (random)
 #   eth_wallet_key            independent Sepolia private key (--eth-wallet)
 #   claude_credential          Anthropic API key or `claude setup-token`
 #                              OAuth token (--claude, read from stdin)
@@ -87,6 +89,8 @@ chmod 0700 -- "${secrets_dir}"
 write_secret phoenixd_password "$(random_hex)"
 write_secret phoenixd_password_limited "$(random_hex)"
 write_secret mcp_auth_token "$(random_hex)"
+write_secret mcp_tick_token "$(random_hex)"
+write_secret mcp_read_token "$(random_hex)"
 write_secret helios_execution_rpc "${HELIOS_EXECUTION_RPC:-${DEFAULT_EXECUTION_RPC}}"
 
 if [[ ${1:-} == --e2e ]]; then

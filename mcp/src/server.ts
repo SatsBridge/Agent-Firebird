@@ -14,6 +14,7 @@ import {
 
 import { VaultClient } from "./vault/client.js";
 import { NOT_CONFIGURED, VaultError } from "./vault/lnurl.js";
+import { allowed, type Scope } from "./toolsets.js";
 import { batchCall } from "./vault/calls.js";
 import { address, challenge, hash, uint256 } from "./vault/security.js";
 
@@ -83,7 +84,7 @@ export function plainText(raw: string | null | undefined): string | null {
   return chars.length <= 512 ? text : `${chars.slice(0, 511).join("")}…`;
 }
 
-export function createServer(client: PhoenixdClient, vault: VaultClient | undefined, guard: Guard, activity = new Activity()): McpServer {
+export function createServer(client: PhoenixdClient, vault: VaultClient | undefined, guard: Guard, activity = new Activity(), scope: Scope = "full"): McpServer {
   const server = new McpServer({ name: "firebird-phoenixd", version: "0.1.0" }, { instructions: INSTRUCTIONS });
 
   const names: string[] = [];
@@ -96,7 +97,7 @@ export function createServer(client: PhoenixdClient, vault: VaultClient | undefi
     work: (args: z.infer<z.ZodObject<T>>, context: Context) => Promise<unknown>,
   ): void {
     names.push(name);
-    server.registerTool(name, {
+    const registered = server.registerTool(name, {
       description,
       inputSchema: z.object(shape).strict(),
       annotations: { ...HINTS[kind], openWorldHint: true },
@@ -127,6 +128,8 @@ export function createServer(client: PhoenixdClient, vault: VaultClient | undefi
         return { isError: true, content: [{ type: "text", text: message }] };
       }
     });
+    // Every name is in the list that the policy sees; only the tools of this scope are served.
+    if (!allowed(scope, name)) registered.disable();
   }
 
   tool("get_policy", "Read the operator policy: mode, policy hash, limits and the remaining budget in satoshis, and the EVM rules: recipients, contracts, assets with their limits and remaining daily amounts in base units, gas caps, the balance rule, and swaps: the listed pairs with their lowest rate and the highest slippage (absent: swaps are refused). tokens is the operator token registry (symbol and decimals): operator data, not checked against the chain; get_vault_balance reports a decimals_mismatch.", {}, "read", () => guard.describe());
