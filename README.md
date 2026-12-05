@@ -148,8 +148,9 @@ so a batch that one session prepared can be committed from another. Limits:
 
 ### DCA strategy
 
-The vault buys a fixed amount of one token with another, once per interval,
-without a person or a model in the loop. It needs a configured vault and a
+The vault buys one token with another, once per interval, without a person or
+a model in the loop. The amount is the plan's, unless a [goal](#goal) allows
+catching up. It needs a configured vault and a
 policy whose `swaps` list the pair.
 
 The operator writes the mandate, `strategy/dca.yaml` (copy
@@ -184,8 +185,45 @@ goal:
 Progress counts confirmed purchases under the mandate `id`: the amount spent,
 or for `receive` the sum of their `minimumOut`. A revert that is not final is
 no progress, but it can still turn into a purchase, so its amount is not
-bought again (`held`); while it covers the rest, the tick skips `goal_held`. To extend, raise `valid_until`
-and `deadline` and keep the `id`; a new `id` starts a new budget and progress.
+bought again (`held`); while it covers the rest, the tick skips `goal_held`.
+A reached goal skips `goal_reached`. To extend, raise `valid_until` and
+`deadline` and keep the `id`; a new `id` starts a new budget and progress.
+
+The plan is the usual pace. A purchase differs from it only in these cases
+(`sizing`):
+
+| Case | Amount | Interval |
+|---|---|---|
+| less of the goal or of the plan's budget is left than a case below would buy | what is left | as in that case |
+| the plan's pace is enough, `catch_up: false`, no slot before the horizon, or unknown progress | the plan's | the plan's |
+| the pace is too slow | what is left, divided by the slots, up to the cap | the plan's |
+| too slow even at the cap | the same over the slots of the shortest interval, not under the plan's amount | `min_interval_minutes` |
+
+The cap is the smallest of `max_amount` of the mandate and `max_batch` and
+`ask_above` of the asset in the policy, and never under the plan's amount. With
+`priority: deadline` the catch up counts on four fifths of the slots, to keep a
+reserve; with `amount` it goes on after the deadline, until `valid_until`. The
+horizon is the earlier of `deadline` and `valid_until`. Call the tick (cron)
+more often than the interval: set `tick_every_minutes` to that period, because
+a purchase happens at the first call after the interval has passed.
+
+What is left of a `spend` goal is bought as exactly that input, and the fee in
+sats is paid in full however small it is. A `receive` goal counts only
+`minimumOut` and sizes its input by `min_rate`; a small last purchase may be
+refused.
+
+A goal pauses only where a person must decide:
+
+| Pause | When | Lifted by |
+|---|---|---|
+| `rate` | three refusals by price in a row, by the mandate or the policy | `strategy_resume` (the choice to wait), or an edit of the mandate |
+| `deadline` | the deadline passed, the goal is not reached, `priority` is not `amount` | the operator, in the file |
+
+The series counts refusals at `prepare_swap` and at the reservation. A refusal
+at `commit` stops that purchase but does not count. Only a purchase that passes
+both price floors resets the series. Unless `priority` is `amount`, no new
+payment starts once the deadline has passed, even if it passed during the tick;
+a payment already started is settled as usual.
 
 With a plan, `strategy_report` has a `goal` block: progress and what remains,
 the plan's and the next amount and interval (`sizing` says why they differ,
@@ -225,6 +263,7 @@ budget back only when it is final.
 |---|---|
 | `agent` | `strategy_resume` |
 | `failures`: three reverts or failed fee payments in a row | `strategy_resume` |
+| `rate`, `deadline` | with a [goal](#goal) only, see there |
 | `mandate` (`enabled: false`), `expired` | the operator, in the file |
 | `unknown`: a tick not settled for a day | the operator, below |
 

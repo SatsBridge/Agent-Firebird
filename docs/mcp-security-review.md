@@ -437,6 +437,65 @@ Verified on 2026-12-05 before the commit:
   `0xb92af50909473a5c165cc0d81e5520c33add8ace3c72495dc2c0b18b1ad39fcb` and
   `0x4cd0a26853458c1efccd2d692831375c2bc91e400c33a6ba84763c7aad1cbe65`.
 
+## DCA goal and catch up, 2026-12-05
+
+A goal in the mandate (amount, deadline, priority) lets the tick choose the
+amount and the interval of a purchase by code.
+
+- The choice stays inside the rules: not above `max_amount` of the mandate,
+  `max_batch` and `ask_above` of the asset, nor what is left of the plan's
+  budget; not sooner than `min_interval_minutes`. The cap is never under the
+  plan's amount, which the policy still judges. Nothing is chosen above the
+  plan without `catch_up: true`.
+- The chosen amount is stored in the tick before `commit`. It goes through the
+  same quote, policy, `min_rate`, budget reservation and journal as before, and
+  recovery takes the stored amount.
+- Before the signature and the payment the mandate is read again: a changed
+  `goal`, a lowered cap or a passed deadline stops the purchase.
+- A revert that is not final is no progress, but its amount is not bought
+  again. A review by a second model found this missing before the commit; it
+  was fixed with tests.
+- The report and its "what if" are estimates. They store nothing and permit
+  nothing. No new tool and no new token right.
+
+Limits:
+
+- `catch_up: true` spends faster than the plan, up to the cap per purchase and
+  the budgets. The operator who writes the goal accepts that.
+- Three refusals by price pause the goal. The series counts refusals at
+  `prepare_swap` and at the reservation; a refusal at `commit` stops that
+  purchase but does not count.
+- The remainder of a `spend` goal is bought exactly, for the full fee in sats.
+  A `receive` goal counts `minimumOut`, so more than the goal is received, and
+  a small last purchase may be refused.
+- The estimate assumes calls on the period, every purchase succeeding, a price
+  not under the floor and, with `confirm: finalized`, 15 minutes to finality.
+
+Verified on 2026-12-05 before the commit:
+
+- Unit and MCP tests in the Docker test stage: 723 pass, 7 skipped (the script
+  tests, which pass on the host). Lines of `strategy/goal`, `strategy/outlook`,
+  the other strategy modules, `server` and `phoenixd/client` 100%, total
+  99.61%; branches 97.11%. `npm audit --omit=dev` reports zero
+  vulnerabilities. ShellCheck, yamllint, actionlint, hadolint and gitleaks over
+  the history find nothing.
+- Compose smoke from a copy of the repository: `mcp` and `phoenixd` passed (30,
+  2 and 6 tools for the full, tick and read tokens, 401 without one, the tick
+  script exits with 1 without a vault).
+- Live on Sepolia and testnet3 with `confirm: verified`: a `spend` goal of
+  3 USDC, a plan of 0.5 USDC every 7 minutes, `max_amount` 1 USDC,
+  `catch_up: true` and a deadline 26 minutes ahead. Purchases of 0.75, 0.5
+  (interval cut to 1 minute, after a delayed call), 0.875 and 0.875 USDC, each
+  for a 10 sat fee and 4 sat routing, then `goal_reached` before the deadline.
+  `mcp` was killed after the first payment had started and before its receipt;
+  the next tick answered `open_tick`, a later one settled it as `bought`, and
+  there were four payments for four ticks. USDC of the vault fell by exactly 3,
+  and WETH rose by more than the sum of the `minimumOut`. Transactions
+  `0x7a7bece83528d938a5a0c59d764fc889f5323222498f586ad004191ea377ce7b`,
+  `0x5ce9de40658e81b4b4c5327428d6a7e57f1aca1e34e1bd7be21b48a7108d0a9a`,
+  `0x74783a583c5a2f22e843535f172ffe010efe62bf506224c59b0b10e8e309b821` and
+  `0x7ae4c69df7a8a9c12e5946442c967d390745fe305234fc25fc57ce9b0a1c432c`.
+
 ## Chain checks of the vault, 2026-12-04
 
 The vault now reads the Safe state and the deployment through Helios before
