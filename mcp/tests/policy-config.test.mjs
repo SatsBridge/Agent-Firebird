@@ -50,19 +50,19 @@ for (const file of FILES) {
     assert.deepEqual([...table.keys()].sort(), tools.map(tool => tool.name).sort());
     for (const { name, annotations } of tools) {
       assert.equal(table.get(name) === "read", annotations.readOnlyHint, name);
-      // A tick spends only through its own commit, which is judged as a spend.
-      assert.equal(table.get(name) === "spend" || name === "strategy_tick", annotations.destructiveHint, name);
+      // A swap by mandate spends only through its own commit, which is judged as a spend.
+      assert.equal(table.get(name) === "spend" || name === "mandate_swap", annotations.destructiveHint, name);
     }
   });
 }
 
-test("the strategy tools that change something are enforced in both policy files", async () => {
+test("the mandate tools that change something are enforced in both policy files", async () => {
   for (const file of FILES) {
     const yaml = await read(file);
-    for (const name of ["strategy_tick", "strategy_set", "strategy_pause", "strategy_resume"]) {
+    for (const name of ["mandate_swap", "mandate_sync", "mandate_pause", "mandate_resume"]) {
       assert.match(yaml, new RegExp(`^    ${name}: \\{kind: write, mode: enforce\\}$`, "m"), `${file} ${name}`);
     }
-    assert.match(yaml, /^    strategy_report: \{kind: read\}$/m);
+    for (const name of ["mandate_status", "mandate_quote"]) assert.match(yaml, new RegExp(`^    ${name}: \\{kind: read\\}$`, "m"));
   }
 });
 

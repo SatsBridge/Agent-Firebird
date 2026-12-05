@@ -25,7 +25,7 @@ const routerAbi = parseAbi([
 
 export type Swap = { tokenIn: "native" | Address; tokenOut: Address; amountIn: bigint; fee: number };
 export type SnapshotQuote = { token_in: string; token_out: string; fee: number; amount_in: string; amount_out: string; block: string };
-export type SwapRequest = { tokenIn: "native" | Address; tokenOut: Address; amountIn: string; slippageBps?: number | undefined };
+export type SwapRequest = { tokenIn: "native" | Address; tokenOut: Address; amountIn: string; slippageBps?: number | undefined; minOut?: string | undefined };
 export type SwapPlan = {
   calls: WireCall[]; quotes: SnapshotQuote[];
   expectedOut: string; minimumOut: string; feeTier: number; deadline: number; quoteBlock: string;
@@ -126,7 +126,9 @@ export async function planSwap(chain: ChainVerifier, request: SwapRequest, slipp
     return { best, block };
   });
   if (!best) throw new VaultError("No Uniswap v3 pool quotes this pair and amount (no_swap_route).");
-  const floor = floorOf(best.out, slippageBps);
+  const slipped = floorOf(best.out, slippageBps);
+  const asked = BigInt(request.minOut ?? 0);
+  const floor = asked > slipped ? asked : slipped;
   const deadline = Math.floor(now / 1000) + DEADLINE_S;
   return { calls: swapCalls(best.swap, floor, BigInt(deadline)), quotes: [row(best.swap, best.out, block)],
     expectedOut: String(best.out), minimumOut: String(floor), feeTier: best.swap.fee, deadline, quoteBlock: String(block) };

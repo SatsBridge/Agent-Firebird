@@ -39,7 +39,7 @@ type Batch = {
   owner?: Owner | undefined; used?: boolean;
   inFlight?: Promise<unknown> | undefined;
 };
-export type Owner = "strategy";
+export type Owner = "executor" | "strategy";
 export type CommitGate = {
   decisionId?: string; authorize?: () => Promise<void>; owner?: Owner;
   /** Throws if this process may no longer pay. Asked right before the payment. */
@@ -47,7 +47,7 @@ export type CommitGate = {
   /** Last step before a payment. If it fails, nothing is paid. */
   beforePayment?: () => Promise<void>;
 };
-const OWNED = "This operation belongs to the strategy: only its tick commits it, and only once. A batch by hand is not committed by the strategy.";
+const OWNED = "This operation belongs to the executor or the strategy: only its owner commits it, and only once. A batch by hand is not committed by them.";
 const COMPLETED = "Operation already completed; it is not signed or paid again. Check get_receipts for the userOpHash from the prepare response, and audit.jsonl; neither is guaranteed to hold the receipt.";
 const receiptSchema = z.object({ receiptType: z.literal("userOp"), receipt: z.object({
   userOpHash: hash, success: z.boolean(), actualGasUsed: uint, actualGasCost: uint,

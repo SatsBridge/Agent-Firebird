@@ -91,22 +91,22 @@ const cases = [
 
 const vaultTools = ["vault_status", "get_vault_balance", "prepare_batch", "prepare_swap", "commit", "deploy_vault", "get_receipts"];
 
-const strategyTools = ["strategy_tick", "strategy_report", "strategy_set", "strategy_pause", "strategy_resume"];
+const mandateTools = ["mandate_status", "mandate_quote", "mandate_swap", "mandate_sync", "mandate_pause", "mandate_resume"];
 
-test("strategy tools refuse to run without a configured vault", async () => {
-  for (const name of strategyTools) {
-    const args = name === "strategy_set" ? { amountIn: "1", intervalMinutes: 1, budget: "1" } : {};
-    const { result } = await rpc("tools/call", { name, arguments: args });
+test("mandate tools refuse to run without a configured vault", async () => {
+  const args = { mandate_quote: { amountIn: "1" }, mandate_swap: { requestId: "r", expectedRevision: "x", amountIn: "1" } };
+  for (const name of mandateTools) {
+    const { result } = await rpc("tools/call", { name, arguments: { mandate: "dca", ...args[name] } });
     assert.deepEqual([result.isError, /vault is not configured/.test(result.content[0].text)], [true, true], name);
   }
 });
 
-test("tools/list exposes all 30 tools with hints that match their effect", async () => {
+test("tools/list exposes all 31 tools with hints that match their effect", async () => {
   const { result } = await rpc("tools/list");
-  assert.deepEqual(result.tools.map(t => t.name).sort(), [...cases.map(c => c[0]), ...vaultTools, ...strategyTools, "get_policy", "get_funding_info"].sort());
+  assert.deepEqual(result.tools.map(t => t.name).sort(), [...cases.map(c => c[0]), ...vaultTools, ...mandateTools, "get_policy", "get_funding_info"].sort());
   const kinds = Object.fromEntries([
-    ...["pay_invoice", "commit", "deploy_vault", "strategy_tick"].map(name => [name, "spend"]),
-    ...["strategy_set", "strategy_pause", "strategy_resume"].map(name => [name, "write"]),
+    ...["pay_invoice", "commit", "deploy_vault", "mandate_swap"].map(name => [name, "spend"]),
+    ...["mandate_sync", "mandate_pause", "mandate_resume"].map(name => [name, "write"]),
     ...["create_invoice", "create_offer", ...vaultTools.filter(name => !["commit", "deploy_vault"].includes(name))].map(name => [name, "write"]),
   ]);
   for (const { name, annotations } of result.tools) {

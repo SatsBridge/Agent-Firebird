@@ -172,8 +172,8 @@ test("serve moves lines between the streams and stops when the input ends", asyn
 
 test("--check counts the tools and says why it fails", async t => {
   const { server } = await mcp(t, { maxSessions: 1 });
-  assert.equal(await check(server.port, token), "ok: 30 tools");
-  assert.equal(await check(server.port, token), "ok: 30 tools");
+  assert.equal(await check(server.port, token), "ok: 31 tools");
+  assert.equal(await check(server.port, token), "ok: 31 tools");
   await assert.rejects(check(server.port, "wrong"), /initialize failed: .*Unauthorized/);
 });
 
@@ -198,7 +198,7 @@ test("the command checks a running server", async t => {
     child.once("close", code => resolve([code, out.trim()]));
   });
   const env = { MCP_PORT: String(server.port), MCP_TOKEN_FILE: `${dir}/token` };
-  assert.deepEqual(await run(env, ["--check"]), [0, "ok: 30 tools"]);
+  assert.deepEqual(await run(env, ["--check"]), [0, "ok: 31 tools"]);
   assert.deepEqual(await run(env, []), [0, ""]);
   const [code, out] = await run({ ...env, MCP_TOKEN_FILE: `${dir}/none` }, []);
   assert.equal(code, 1);

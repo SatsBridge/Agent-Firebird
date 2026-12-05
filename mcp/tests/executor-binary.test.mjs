@@ -1,4 +1,4 @@
-// The DCA tools behind the real policygate and server, against the fake backend.
+// The mandate tools behind the real policygate and server, against the fake backend.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -7,12 +7,12 @@ import { tmpdir } from "node:os";
 import { createServer } from "../dist/server.js";
 import { createGuard } from "../dist/policy/guard.js";
 import { PagEngine } from "../dist/policy/engine.js";
-import { Dca } from "../dist/strategy/dca.js";
+import { Executor } from "../dist/executor/executor.js";
 import { VaultClient } from "../dist/vault/client.js";
 import { authUrl } from "../dist/vault/lnurl.js";
 import { binary, skip } from "./fixtures/binary.mjs";
 import { eventLog } from "./fixtures/chain.mjs";
-import { goalYaml, mandateYaml, PLAN, QUOTE, USDC, WETH } from "./fixtures/dca.mjs";
+import { mandateYaml, MINIMUM, QUOTE, USDC, WETH } from "./fixtures/dca.mjs";
 import { connect } from "./fixtures/mcp.mjs";
 import { policyDir } from "./fixtures/policy.mjs";
 import { backend, receipt, safeAddress } from "./fixtures/vault.mjs";
@@ -55,59 +55,47 @@ async function start(t, edit = withSwaps()) {
   await writeFile(`${dataDir}/strategy/dca.yaml`, mandateYaml());
   const vault = new VaultClient(phoenixd, { base: server.base, rpc: `${server.base}/rpc`, dataDir, maxFeeSat: 100, timeoutMs: 5000, loginTimeoutMs: 5000 });
   const guard = await createGuard({ engine: new PagEngine({ binary, config: paths.config }), phoenixd, vault, config: paths.config, stateDir: paths.state });
-  const dca = new Dca({ guard, vault, phoenixd, config: paths.config, mandateDir: `${dataDir}/strategy`, stateDir: paths.state });
-  const { call } = await connect(t, () => createServer(phoenixd, vault, guard, undefined, "full", dca));
-  const { call: readOnly } = await connect(t, () => createServer(phoenixd, vault, guard, undefined, "read", dca));
+  const executor = new Executor({ guard, vault, phoenixd, config: paths.config, mandateDir: `${dataDir}/strategy`, stateDir: paths.state, waitMs: 5000 });
+  await executor.start();
+  const { call } = await connect(t, () => createServer(phoenixd, vault, guard, undefined, "strategy:dca", executor));
   t.after(async () => { guard.close(); vault.close(); await server.close(); await rm(dataDir, { recursive: true, force: true }); });
   const ok = async (name, args) => { const result = await call(name, args); assert.equal(result.error, false, `${name}: ${result.text}`); return JSON.parse(result.text); };
-  return { ...paths, dataDir, state, operations, call, readOnly, ok };
+  const swap = async (patch = {}) => ok("mandate_swap", { requestId: "r1", expectedRevision: (await ok("mandate_status", {})).revision, amountIn: "1000000", ...patch });
+  return { ...paths, state, operations, call, ok, swap };
 }
 
-test("a tick buys through the real policy, and the log replays without a difference", { skip }, async t => {
-  const { ok, call, state, operations, dir } = await start(t);
-  assert.equal((await ok("strategy_set", PLAN)).state, "ready");
-  const { tick } = await ok("strategy_tick");
-  assert.equal(tick.outcome, "bought", JSON.stringify(tick));
+test("a swap by mandate passes the real policy with a raised floor, and the log replays without a difference", { skip }, async t => {
+  const { ok, swap, state, operations, dir } = await start(t);
+  const minOut = String(BigInt(MINIMUM) + 7n);
+  assert.equal((await ok("mandate_quote", { amountIn: "1000000" })).minimumOut, MINIMUM);
+  const { operation } = await swap({ minOut });
+  assert.deepEqual([operation.state, operation.minimumOut], ["bought", minOut], JSON.stringify(operation));
   assert.deepEqual([operations.length, state.payments], [1, 1]);
-  const report = await ok("strategy_report");
-  assert.deepEqual([report.state, report.spent, report.buys], ["waiting", "1000000", 1]);
-  assert.deepEqual((await ok("get_policy")).evm.spent, { [USDC.toLowerCase()]: "1000000" });
-  const outside = await call("strategy_set", { ...PLAN, intervalMinutes: 1 });
-  assert.deepEqual([outside.error, JSON.parse(outside.text).code], [true, "interval_below_mandate"]);
+  const status = await ok("mandate_status", {});
+  assert.deepEqual([status.spent, status.buys, status.paused], ["1000000", 1, []]);
+  assert.deepEqual((await ok("get_policy", {})).evm.spent, { [USDC.toLowerCase()]: "1000000" });
+  assert.equal((await ok("mandate_sync", {})).settled.length, 0);
   const replay = JSON.parse(execFileSync(binary, ["replay", "--log", `${dir}/state/audit.jsonl`]).toString());
   assert.deepEqual([replay.mismatches, replay.unverifiable], [[], []]);
 });
 
-test("a purchase that the policy would ask about is refused, and nothing is signed", { skip }, async t => {
-  const { ok, state, operations } = await start(t, withSwaps(', ask_above: "999999"'));
-  await ok("strategy_set", PLAN);
-  const { tick } = await ok("strategy_tick");
-  assert.deepEqual([tick.outcome, tick.code, operations.length, state.payments], ["refused", "approval_unavailable", 0, 0]);
+test("a swap that the policy would ask about is refused, and nothing is signed", { skip }, async t => {
+  const { swap, state, operations } = await start(t, withSwaps(', ask_above: "999999"'));
+  const { operation } = await swap();
+  assert.deepEqual([operation.state, operation.code, operations.length, state.payments], ["refused", "approval_unavailable", 0, 0]);
 });
 
 for (const [name, edit] of [
   ["a paper commit", policy => withSwaps()(policy).replace("commit: {kind: spend, max_fee_sat: 100}", "commit: {kind: spend, max_fee_sat: 100, mode: paper}")],
   ["the global paper mode", policy => withSwaps()(policy).replace("mode: enforce  #", "mode: paper  #")],
 ]) {
-  test(`${name} records a paper tick, and a pause is still kept`, { skip }, async t => {
-    const { ok, state, operations } = await start(t, edit);
-    await ok("strategy_set", PLAN);
-    const { tick } = await ok("strategy_tick");
-    assert.deepEqual([tick.outcome, tick.mode, operations.length, state.payments], ["paper", "paper", 0, 0]);
-    assert.equal((await ok("strategy_pause")).paused, true);
-    assert.deepEqual((await ok("strategy_report")).paused, ["agent"]);
-    assert.equal((await ok("strategy_tick")).reason, "paused");
-    assert.deepEqual((await ok("strategy_resume")).paused, []);
+  test(`${name} records a paper operation, and a pause is still kept`, { skip }, async t => {
+    const { ok, swap, state, operations } = await start(t, edit);
+    const { operation } = await swap();
+    assert.deepEqual([operation.state, operation.mode, operations.length, state.payments], ["paper", "paper", 0, 0]);
+    assert.equal((await ok("mandate_pause", {})).paused, true);
+    assert.deepEqual((await ok("mandate_status", {})).paused, ["client"]);
+    assert.equal((await swap({ requestId: "r2" })).code, "paused");
+    assert.deepEqual((await ok("mandate_resume", {})).paused, []);
   });
 }
-
-test("what if is accepted over MCP, also with the read token", { skip }, async t => {
-  const { call, ok, dataDir, readOnly } = await start(t);
-  await writeFile(`${dataDir}/strategy/dca.yaml`, mandateYaml({ goal: goalYaml() }));
-  await ok("strategy_set", PLAN);
-  const assume = { deadline: "2098-06-01T00:00:00Z", maxAmount: "2000000", intervalMinutes: 120 };
-  assert.deepEqual((await ok("strategy_report", assume)).goal.assumed.input, assume);
-  const read = await readOnly("strategy_report", assume);
-  assert.deepEqual([read.error, JSON.parse(read.text).goal.assumed.assumption], [false, true]);
-  assert.equal((await call("strategy_report", { intervalMinutes: 0 })).error, true);
-});

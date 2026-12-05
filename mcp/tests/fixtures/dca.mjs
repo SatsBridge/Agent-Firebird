@@ -27,7 +27,8 @@ export const PLAN = { amountIn: "1000000", intervalMinutes: 60, budget: "3000000
 const TOOLS = ["prepare_swap", "commit", "get_receipts"];
 const never = () => new Promise(() => {});
 
-export async function world(t, { mode, mandate = {}, plan = PLAN, chainUp = true } = {}) {
+/** The remote side, the files and a way to boot processes over them. */
+export async function stack(t, mode) {
   const paths = await policyDir(t, mode);
   const dataDir = await mkdtemp(`${tmpdir()}/firebird-dca-`);
   const server = await backend();
@@ -41,19 +42,15 @@ export async function world(t, { mode, mandate = {}, plan = PLAN, chainUp = true
   const wallet = { signs: [], pays: [], status: new Map(), down: false, logins: 0 };
   let offset = 0;
   const w = {
-    ...paths, dataDir, mandateDir, server, state, wallet,
+    ...paths, state_dir: paths.state, dataDir, mandateDir, server, state, wallet, processes: [],
     now: () => Date.now() + offset,
     later(ms) { offset += ms; },
-    journalFile: `${paths.state}/dca.json`,
-    journal: async () => JSON.parse(await readFile(`${paths.state}/dca.json`, "utf8")),
-    mandate: patch => writeFile(`${mandateDir}/dca.yaml`, mandateYaml(patch)),
     policy: edit => readFile(paths.config, "utf8").then(text => writeFile(paths.config, edit(text))),
   };
-  if (mandate !== null) await w.mandate(mandate);
 
-  /** One process: its own clients, guard and strategy over the same files. */
+  /** One process: its own clients and guard over the same files. */
   let released;
-  w.start = async () => {
+  w.boot = async () => {
     // After a kill the next process must find the spend lock free.
     await released;
     const hooks = { dead: false, waiting: [] };
@@ -102,10 +99,8 @@ export async function world(t, { mode, mandate = {}, plan = PLAN, chainUp = true
       return decide(call);
     };
     const guard = await createGuard({ engine, phoenixd, vault, config: paths.config, stateDir: paths.state });
-    const dca = new Dca({ guard, vault, phoenixd, config: paths.config, mandateDir, stateDir: paths.state, now: w.now, waitMs: 0 });
     const process = {
-      hooks, phoenixd, vault, engine, guard, dca,
-      tick: () => dca.tick(TOOLS),
+      hooks, phoenixd, vault, engine, guard,
       /** Hangs for ever at a step, like a process that died there. */
       crashAt(name, when = () => true) {
         return new Promise(reached => { hooks[name] = value => { if (!when(value)) return; hooks.dead = true; reached(); }; });
@@ -116,22 +111,37 @@ export async function world(t, { mode, mandate = {}, plan = PLAN, chainUp = true
     w.processes.push(process);
     return process;
   };
-  w.processes = [];
   t.after(async () => {
     for (const each of w.processes) { await each.guard.lock?.release(); each.vault.close(); }
     await server.close();
     await rm(dataDir, { recursive: true, force: true });
   });
-  const first = await w.start();
-  if (!chainUp) state.chain.down = true;
-  if (plan) await first.dca.set(plan);
-
   /** Gives the backend and Helios a receipt of an operation. */
   w.mine = (userOpHash, { success = true, finalized = true, differs = false } = {}) => {
     state.receiptRows = [receipt(userOpHash, success)];
     state.chain.finalized = finalized ? 150 : 100;
     state.chain.receipts.set(`0x${"ef".repeat(32)}`, eventLog({ userOpHash, sender: safeAddress, success: differs ? !success : success }));
   };
+  return w;
+}
+
+export async function world(t, { mode, mandate = {}, plan = PLAN, chainUp = true } = {}) {
+  const w = await stack(t, mode);
+  const { state, mandateDir } = w;
+  w.journalFile = `${w.state_dir}/dca.json`;
+  w.journal = async () => JSON.parse(await readFile(w.journalFile, "utf8"));
+  w.mandate = patch => writeFile(`${mandateDir}/dca.yaml`, mandateYaml(patch));
+  if (mandate !== null) await w.mandate(mandate);
+  w.start = async () => {
+    const process = await w.boot();
+    const { guard, vault, phoenixd } = process;
+    const dca = new Dca({ guard, vault, phoenixd, config: w.config, mandateDir, stateDir: w.state_dir, now: w.now, waitMs: 0 });
+    return Object.assign(process, { dca, tick: () => dca.tick(TOOLS) });
+  };
+  const first = await w.start();
+  if (!chainUp) state.chain.down = true;
+  if (plan) await first.dca.set(plan);
+
   /** The next operation gets its receipt as soon as its fee is paid. */
   w.autoMine = (process, how) => { process.hooks.paid = async () => {
     const { ticks } = await w.journal();
@@ -139,5 +149,5 @@ export async function world(t, { mode, mandate = {}, plan = PLAN, chainUp = true
   }; };
   w.done = result => { assert.equal(result.status, "done", JSON.stringify(result)); return result.tick; };
   w.skipped = result => { assert.equal(result.status, "skipped", JSON.stringify(result)); return result.reason; };
-  return { ...w, p: first };
+  return Object.assign(w, { p: first });
 }

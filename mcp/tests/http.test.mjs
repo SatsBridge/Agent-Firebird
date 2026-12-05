@@ -75,10 +75,11 @@ const _meta = {
   "io.modelcontextprotocol/clientInfo": { name: "test", version: "1" },
   "io.modelcontextprotocol/clientCapabilities": {},
 };
-const tickToken = "tick-token-0123456789";
+const strategyToken = "strategy-token-0123456789";
 const readToken = "read-token-0123456789";
 const bearer = value => `Bearer ${value}`;
-const READ_TOOLS = ["get_balance", "get_info", "get_outgoing_by_hash", "get_policy", "list_outgoing", "strategy_report"];
+const READ_TOOLS = ["get_balance", "get_info", "get_outgoing_by_hash", "get_policy", "list_outgoing", "mandate_quote", "mandate_status"];
+const STRATEGY_TOOLS = ["get_policy", "mandate_pause", "mandate_quote", "mandate_resume", "mandate_status", "mandate_swap", "mandate_sync"];
 const names = answer => answer.result.tools.map(tool => tool.name).sort();
 
 const message = text => JSON.parse(text.startsWith("{") ? text : text.split("\n").filter(line => line.startsWith("data:")).at(-1).slice(5));
@@ -148,7 +149,7 @@ test("two sessions share the vault, and closing one keeps it open", async t => {
   const [first, second] = [await open(), await open()];
   assert.notEqual(first, second);
   for (const session of [first, second]) {
-    assert.equal((await rpc(session, "tools/list")).result.tools.length, 30);
+    assert.equal((await rpc(session, "tools/list")).result.tools.length, 31);
     assert.match((await call(session, "get_balance")).result.content[0].text, /"balanceSat":7/);
   }
   const stream = await send(undefined, { session: first, method: "GET" });
@@ -193,7 +194,7 @@ test("requests of the 2026-07-28 revision are served without a session", async t
   const response = await send({ jsonrpc: "2.0", id: 1, method: "tools/list", params: { _meta } },
     { headers: { "mcp-protocol-version": "2026-07-28", "mcp-method": "tools/list" } });
   assert.equal(response.status, 200);
-  assert.equal(message(await response.text()).result.tools.length, 30);
+  assert.equal(message(await response.text()).result.tools.length, 31);
 });
 
 test("shutdown waits for a payment in progress and delivers its result", async t => {
@@ -209,16 +210,16 @@ test("shutdown waits for a payment in progress and delivers its result", async t
   assert.deepEqual(seen, ["paid"]);
 });
 
-test("shutdown waits for a tick that has started, and takes no new one", async t => {
+test("shutdown waits for a swap by mandate that has started, and takes no new one", async t => {
   const done = [];
-  const dca = { tick: async () => { await delay(300); done.push("tick"); return { status: "done" }; } };
-  const server = await startHttp({ createServer: (activity, scope) => createServer({}, {}, openGuard, activity, scope, dca),
-    token, tickToken, host: "127.0.0.1", port: 0, drainMs: 10, paymentDrainMs: 2000 });
+  const executor = { swap: async () => { await delay(300); done.push("swap"); return { status: "operation" }; } };
+  const server = await startHttp({ createServer: (activity, scope) => createServer({}, {}, openGuard, activity, scope, executor),
+    token, strategyTokens: { dca: strategyToken }, host: "127.0.0.1", port: 0, drainMs: 10, paymentDrainMs: 2000 });
   const ask = () => fetch(`http://127.0.0.1:${server.port}/mcp`, {
     method: "POST", signal: AbortSignal.timeout(3000),
-    headers: { accept: "application/json, text/event-stream", "content-type": "application/json", authorization: bearer(tickToken),
-      "mcp-protocol-version": "2026-07-28", "mcp-method": "tools/call", "mcp-name": "strategy_tick" },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "strategy_tick", arguments: {}, _meta } }),
+    headers: { accept: "application/json, text/event-stream", "content-type": "application/json", authorization: bearer(strategyToken),
+      "mcp-protocol-version": "2026-07-28", "mcp-method": "tools/call", "mcp-name": "mandate_swap" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "mandate_swap", arguments: { requestId: "r", expectedRevision: "x", amountIn: "1" }, _meta } }),
   });
   const running = ask();
   await delay(50);
@@ -227,7 +228,7 @@ test("shutdown waits for a tick that has started, and takes no new one", async t
   assert.ok(late === 503 || late === "refused", String(late));
   assert.ok(!message(await (await running).text()).result.isError);
   await closed;
-  assert.deepEqual(done, ["tick"]);
+  assert.deepEqual(done, ["swap"]);
 });
 
 for (const [name, tool, options, min, max] of [
@@ -247,19 +248,19 @@ for (const [name, tool, options, min, max] of [
 }
 
 test("each narrow token lists exactly its own tools", async t => {
-  const { open, rpc, modern } = await start(t, { tickToken, readToken });
+  const { open, rpc, modern } = await start(t, { strategyTokens: { dca: strategyToken }, readToken });
   const auth = bearer(readToken);
   assert.deepEqual(names(await rpc(await open(auth), "tools/list", {}, auth)), READ_TOOLS);
   assert.deepEqual(names(await modern(auth, "tools/list")), READ_TOOLS);
-  assert.deepEqual(names(await modern(bearer(tickToken), "tools/list")), ["strategy_report", "strategy_tick"]);
-  assert.equal(names(await modern(bearer(token), "tools/list")).length, 30);
+  assert.deepEqual(names(await modern(bearer(strategyToken), "tools/list")), STRATEGY_TOOLS);
+  assert.equal(names(await modern(bearer(token), "tools/list")).length, 31);
 });
 
 test("a tool outside the set of a token cannot be called", async t => {
-  const { open, call, modern, seen } = await start(t, { tickToken, readToken });
-  for (const auth of [bearer(readToken), bearer(tickToken)]) {
+  const { open, call, modern, seen } = await start(t, { strategyTokens: { dca: strategyToken }, readToken });
+  for (const auth of [bearer(readToken), bearer(strategyToken)]) {
     const session = await open(auth);
-    for (const [name, args] of [["pay_invoice", { invoice: "lntb1" }], ["vault_status", {}], ["strategy_pause", {}]]) {
+    for (const [name, args] of [["pay_invoice", { invoice: "lntb1" }], ["vault_status", {}], ["commit", { accAbstOpK1: "x" }]]) {
       for (const answer of [await call(session, name, args, auth), await modern(auth, "tools/call", { name, arguments: args })]) {
         assert.ok(answer.error || answer.result.isError, `${auth} ${name}`);
       }
@@ -274,7 +275,7 @@ test("the policy sees every tool for each token", async t => {
   const { modern } = await start(t, { readToken }, guard);
   for (const auth of [bearer(token), bearer(readToken)]) await modern(auth, "tools/call", { name: "get_balance", arguments: {} });
   assert.equal(lists.length, 2);
-  assert.equal(lists[0].length, 30);
+  assert.equal(lists[0].length, 31);
   assert.deepEqual(lists[1], lists[0]);
 });
 
@@ -290,9 +291,9 @@ test("a session belongs to the token that opened it", async t => {
   }
 });
 
-test("without tick and read tokens only the full token passes", async t => {
+test("without strategy and read tokens only the full token passes", async t => {
   const { send } = await start(t);
-  for (const value of [tickToken, readToken, "", "undefined"]) {
+  for (const value of [strategyToken, readToken, "", "undefined"]) {
     assert.equal((await send(initialize, { auth: bearer(value) })).status, 401, value);
   }
   assert.equal((await send(initialize)).status, 200);
@@ -300,7 +301,7 @@ test("without tick and read tokens only the full token passes", async t => {
 
 test("equal or empty tokens refuse to start", async () => {
   const base = { createServer: () => ({}), token, host: "127.0.0.1", port: 0 };
-  for (const extra of [{ tickToken: token }, { readToken: token }, { tickToken, readToken: tickToken }, { tickToken: "" }, { readToken: "" }]) {
+  for (const extra of [{ strategyTokens: { dca: token } }, { readToken: token }, { strategyTokens: { dca: strategyToken }, readToken: strategyToken }, { strategyTokens: { dca: strategyToken, limit: strategyToken } }, { strategyTokens: { dca: "" } }, { readToken: "" }]) {
     await assert.rejects(startHttp({ ...base, ...extra }).then(server => server.close()), JSON.stringify(extra));
   }
 });
@@ -309,7 +310,7 @@ test("transport selection and HTTP settings come from the environment", () => {
   const read = () => `${token}\n`;
   const none = () => undefined;
   assert.deepEqual(httpOptions({ MCP_TRANSPORT: "http" }, read, name => `${name}-value\n`),
-    { token, host: "127.0.0.1", port: 8790, tickToken: "mcp_tick_token-value", readToken: "mcp_read_token-value" });
+    { token, host: "127.0.0.1", port: 8790, readToken: "mcp_read_token-value" });
   assert.deepEqual(httpOptions({ MCP_TRANSPORT: "http" }, read, name => name === "mcp_read_token" ? "r" : undefined),
     { token, host: "127.0.0.1", port: 8790, readToken: "r" });
   assert.throws(() => httpOptions({ MCP_TRANSPORT: "http" }, read, () => " \n"));

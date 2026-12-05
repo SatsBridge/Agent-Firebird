@@ -54,11 +54,12 @@ mcp:
     create_offer: {kind: write, max_amount_sat: 5000}
     prepare_batch: {kind: write}
     prepare_swap: {kind: write}
-    strategy_tick: {kind: write, mode: enforce}
-    strategy_set: {kind: write, mode: enforce}
-    strategy_pause: {kind: write, mode: enforce}
-    strategy_resume: {kind: write, mode: enforce}
-    strategy_report: {kind: read}
+    mandate_swap: {kind: write, mode: enforce}
+    mandate_sync: {kind: write, mode: enforce}
+    mandate_pause: {kind: write, mode: enforce}
+    mandate_resume: {kind: write, mode: enforce}
+    mandate_status: {kind: read}
+    mandate_quote: {kind: read}
     vault_status: {kind: write}
     get_vault_balance: {kind: write}
     get_receipts: {kind: write}

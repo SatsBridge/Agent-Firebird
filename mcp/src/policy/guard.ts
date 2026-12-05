@@ -22,6 +22,8 @@ export type GuardedCall = {
   batch?: string;
   /** Set only inside the server: whose batch commit may sign. */
   owner?: Owner;
+  /** Set only inside the server: a floor above the one of the slippage. */
+  minOut?: string;
 };
 export type Context = {
   /** The arguments as judged. */
@@ -169,7 +171,7 @@ export class PolicyGuard implements Guard {
     const call: GuardedCall = batch ? { ...request, batch } : request;
     const approved = call.approval?.answer ? await this.agreed(call.tool, call.approval.answer) : undefined;
     // Read outside the queue: Helios may be slow, and nothing is reserved against a balance.
-    const plan = call.tool === "prepare_swap" ? await this.planSwap(args) : undefined;
+    const plan = call.tool === "prepare_swap" ? await this.planSwap(args, call.minOut) : undefined;
     const [balances, quotes] = await Promise.all([this.chainBalances(call.tool, args, plan), this.swapQuotes(call.tool, args)]);
     const chain: Chain = { balances, quotes: plan?.quotes ?? quotes, plan };
     const node: Node = call.kind === "spend" ? await this.readSpend(call, args)
@@ -242,12 +244,12 @@ export class PolicyGuard implements Guard {
     throw new ApprovalNeeded(question, this.questions.add({ tool: call.tool, digest, matchedBy: decision.matched_by, record }));
   }
 
-  private async planSwap(args: Record<string, unknown>): Promise<SwapPlan> {
+  private async planSwap(args: Record<string, unknown>, minOut: string | undefined): Promise<SwapPlan> {
     const { vault, config } = this.options;
     if (!vault) throw new VaultError(NOT_CONFIGURED);
     const request = args as SwapRequest;
     const ceiling = (await loadPolicy(config))?.mcp.evm.swaps?.max_slippage_bps ?? DEFAULT_SLIPPAGE_BPS;
-    return vault.planSwap(request, request.slippageBps ?? Math.min(DEFAULT_SLIPPAGE_BPS, ceiling));
+    return vault.planSwap({ ...request, minOut }, request.slippageBps ?? Math.min(DEFAULT_SLIPPAGE_BPS, ceiling));
   }
 
   // A swap of a batch is judged against a fresh quote, also at commit.

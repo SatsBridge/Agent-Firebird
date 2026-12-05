@@ -1,5 +1,5 @@
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { createServer as createNodeServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { toNodeHandler } from "@modelcontextprotocol/node";
@@ -11,6 +11,7 @@ import {
   type McpServer,
 } from "@modelcontextprotocol/server";
 import { Activity } from "./activity.js";
+import { NAME } from "./executor/mandate.js";
 import type { Scope } from "./toolsets.js";
 
 export const MAX_BODY_BYTES = 1024 * 1024;
@@ -20,9 +21,10 @@ const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
 export type HttpOptions = {
   /** Called once for each session, and for each request without sessions. */
   createServer: (activity: Activity, scope: Scope) => McpServer;
-  /** Opens every tool; tickToken and readToken open their own sets. */
+  /** Opens every tool; the other tokens open their own sets. */
   token: string;
-  tickToken?: string;
+  /** One token for each mandate, by its name. */
+  strategyTokens?: Record<string, string>;
   readToken?: string;
   host: string;
   port: number;
@@ -46,6 +48,17 @@ function secretIfPresent(name: string): string | undefined {
   }
 }
 
+const STRATEGY_SECRET = "mcp_strategy_";
+
+function listSecretFiles(): string[] {
+  try {
+    return readdirSync("/run/secrets");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  }
+}
+
 const tokenOf = (raw: string): string => {
   const token = raw.trim();
   if (!token) throw new Error("empty token");
@@ -56,18 +69,26 @@ export function httpOptions(
   env: NodeJS.ProcessEnv,
   readToken = () => readFileSync("/run/secrets/mcp_auth_token", "utf8"),
   readOptionalToken: (name: string) => string | undefined = secretIfPresent,
-): Pick<HttpOptions, "token" | "tickToken" | "readToken" | "host" | "port" | "allowedHosts"> | undefined {
+  listSecrets: () => string[] = listSecretFiles,
+): Pick<HttpOptions, "token" | "strategyTokens" | "readToken" | "host" | "port" | "allowedHosts"> | undefined {
   const transport = env.MCP_TRANSPORT || "stdio";
   if (transport === "stdio") return undefined;
   if (transport !== "http") throw new Error("unknown transport");
   const token = tokenOf(readToken());
-  const [tick, read] = ["mcp_tick_token", "mcp_read_token"].map(name => {
-    const raw = readOptionalToken(name);
+  const optional = (file: string) => {
+    const raw = readOptionalToken(file);
     return raw === undefined ? undefined : tokenOf(raw);
+  };
+  const read = optional("mcp_read_token");
+  const strategies = listSecrets().filter(file => file.startsWith(STRATEGY_SECRET)).flatMap(file => {
+    const name = file.slice(STRATEGY_SECRET.length);
+    if (!NAME.test(name)) throw new Error("invalid mandate name in a token file");
+    const found = optional(file);
+    return found === undefined ? [] : [[name, found] as const];
   });
   const allowedHosts = env.MCP_ALLOWED_HOSTS?.split(",").map(host => host.trim().toLowerCase()).filter(Boolean);
   return {
-    token, ...(tick ? { tickToken: tick } : {}), ...(read ? { readToken: read } : {}),
+    token, ...(strategies.length ? { strategyTokens: Object.fromEntries(strategies) } : {}), ...(read ? { readToken: read } : {}),
     host: env.MCP_HTTP_HOST || "127.0.0.1", port: PORT, ...(allowedHosts?.length ? { allowedHosts } : {}),
   };
 }
@@ -79,8 +100,9 @@ const refuse = (status: number, message: string, headers: Record<string, string>
 const report = () => console.error("MCP transport error");
 
 function bearers(options: HttpOptions): { scope: Scope; expected: Buffer }[] {
-  const tokens = ([["full", options.token], ["tick", options.tickToken], ["read", options.readToken]] as const)
-    .filter((entry): entry is readonly [Scope, string] => entry[1] !== undefined);
+  const named: [Scope, string | undefined][] = [["full", options.token], ["read", options.readToken],
+    ...Object.entries(options.strategyTokens ?? {}).map(([name, token]): [Scope, string] => [`strategy:${name}`, token])];
+  const tokens = named.filter((entry): entry is [Scope, string] => entry[1] !== undefined);
   if (tokens.some(([, token]) => !token)) throw new Error("A token is required.");
   if (new Set(tokens.map(([, token]) => token)).size !== tokens.length) throw new Error("Tokens must differ.");
   return tokens.map(([scope, token]) => ({ scope, expected: digest(`Bearer ${token}`) }));
