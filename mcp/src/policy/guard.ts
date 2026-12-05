@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { Activity } from "../activity.js";
 import { loadTokens, tokensPath } from "../tokens.js";
-import { InputError, PaymentFailedError, type PaymentSent, type PhoenixdClient } from "../phoenixd/client.js";
+import { InputError, PaymentFailedError, type OutgoingPayment, type PaymentSent, type PhoenixdClient } from "../phoenixd/client.js";
 import type { ChainBalances } from "../vault/chain.js";
 import type { Owner, VaultClient } from "../vault/client.js";
 import { DEFAULT_SLIPPAGE_BPS, swapsOf, type SnapshotQuote, type SwapPlan, type SwapRequest } from "../vault/swap.js";
@@ -12,7 +12,7 @@ import { engineError, loadPolicy, toolMode, type Decision, type EngineRecord, ty
 import { EvmLedger, evmSpent, type Amounts, type EvmHold } from "./evm-ledger.js";
 import { Ledger, type Hold } from "./ledger.js";
 import { acquireLock } from "./lock.js";
-import { reconcile, restore } from "./restore.js";
+import { apply, probe, restore, type Finding } from "./restore.js";
 import { dailySpend, heldSpend, history, normalizeInvoice } from "./snapshot.js";
 
 export type Kind = "read" | "write" | "spend";
@@ -58,6 +58,18 @@ type Outcome = { status: string; sat?: number | undefined; paymentId?: string; l
 type Taken = { hash: string; before: Hold | undefined };
 type Chain = { balances?: ChainBalances | undefined; quotes?: SnapshotQuote[] | undefined; plan?: SwapPlan | undefined };
 type Admitted = { decision: Decision; taken: Taken | undefined; permit: string | undefined; spend: Spend };
+/** Read from Phoenixd before the queue, so that a slow node does not hold it. */
+type Node = {
+  chain?: Record<string, unknown> | undefined;
+  spend?: {
+    found: Finding[];
+    /** The takes of each hash before the holds were read. */
+    takes: Map<string, number>;
+    spend: Spend;
+    status: string | undefined;
+    rows: OutgoingPayment[] | undefined;
+  } | undefined;
+};
 const BALANCE_RULE = "A batch that moves more than the Safe holds, by Helios, is denied (insufficient_balance). A heuristic: what the batch brings in does not count, nothing is reserved between batches, and gas is paid by the paymaster.";
 const RAW_CALLS = "Of a raw call only the target and the native value are checked: it can still spend tokens or grant rights.";
 
@@ -84,6 +96,8 @@ export class PolicyGuard implements Guard {
   private readonly evm: EvmLedger;
   private readonly paperEvm: EvmLedger;
   private readonly active = new Map<string, number>();
+  /** Admitted spends of each hash since the start. Never lowered. */
+  private readonly takes = new Map<string, number>();
   private readonly signing = new Map<string, { calls: number; before: EvmHold | undefined }>();
   private readonly questions: Questions;
   private queue: Promise<unknown> = Promise.resolve();
@@ -158,7 +172,14 @@ export class PolicyGuard implements Guard {
     const plan = call.tool === "prepare_swap" ? await this.planSwap(args) : undefined;
     const [balances, quotes] = await Promise.all([this.chainBalances(call.tool, args, plan), this.swapQuotes(call.tool, args)]);
     const chain: Chain = { balances, quotes: plan?.quotes ?? quotes, plan };
-    const admitted = await this.serialize(() => this.admit(call, args, approved, chain));
+    const node: Node = call.kind === "spend" ? await this.readSpend(call, args)
+      : call.kind === "write" && await this.modeOf(call.tool) === "observe" ? { chain: await this.nodeChain() } : {};
+    let admitted = await this.serialize(() => this.admit(call, args, approved, chain, node));
+    // The policy switched to observe after the mode was read: read the node and queue again.
+    while (admitted === "node_chain") {
+      node.chain = await this.nodeChain();
+      admitted = await this.serialize(() => this.admit(call, args, approved, chain, node));
+    }
     if ("paper" in admitted) return admitted;
     const { decision, taken, permit, spend } = admitted;
     const authorize = async () => {
@@ -268,16 +289,25 @@ export class PolicyGuard implements Guard {
     }
   }
 
-  private async admit(call: GuardedCall, args: Record<string, unknown>, approved: string | undefined, { balances, quotes, plan }: Chain): Promise<PaperResult | Admitted> {
-    if (call.kind === "spend" && !this.lock?.held()) {
-      throw new PolicyDenied("spend_lock", "", "another process holds the spend lock, so this one cannot spend");
-    }
-    const mode = toolMode(await loadPolicy(this.options.config), call.tool);
+  private async modeOf(tool: string): Promise<Mode> {
+    return toolMode(await loadPolicy(this.options.config), tool);
+  }
+
+  private requireLock(): void {
+    if (!this.lock?.held()) throw new PolicyDenied("spend_lock", "", "another process holds the spend lock, so this one cannot spend");
+  }
+
+  private async admit(call: GuardedCall, args: Record<string, unknown>, approved: string | undefined, { balances, quotes, plan }: Chain, node: Node): Promise<PaperResult | Admitted | "node_chain"> {
+    if (call.kind === "spend") this.requireLock();
+    const mode = await this.modeOf(call.tool);
     const ledger = mode === "paper" ? this.paper : this.ledger;
     let state: Record<string, unknown> = {}, spend: Spend = {};
-    if (call.kind === "spend") ({ state, spend } = await this.read(call, args, mode));
+    if (call.kind === "spend") ({ state, spend } = await this.read(call, mode, node));
     else {
-      if (mode === "observe") state = await this.nodeChain();
+      if (mode === "observe") {
+        if (!node.chain) return "node_chain";
+        state = { ...node.chain };
+      }
       if (call.tool === "prepare_batch" || call.tool === "prepare_swap") state.evm = { ...await this.spentEvm(mode), ...(plan ? { calls: plan.calls } : {}) };
     }
     if (state.evm) state.evm = { ...state.evm as object, ...(balances ? { chain: balances } : {}), ...(quotes?.length ? { quotes } : {}) };
@@ -293,6 +323,7 @@ export class PolicyGuard implements Guard {
     if (decision.code === "engine_error" || (decision.decision !== "allow" && decision.mode !== "observe" && !(asks && decision.mode === "paper"))) throw denied(decision);
 
     const hash = spend.paymentHash;
+    if (call.kind === "spend" && hash) this.takes.set(hash, (this.takes.get(hash) ?? 0) + 1);
     const before = call.kind === "spend" && hash ? (await ledger.read()).find(hold => hold.paymentHash === hash) : undefined;
     const hold: Hold | undefined = call.kind === "spend" && hash && decision.cost_sat > 0
       // An observed deny must not touch what an earlier call left, and neither
@@ -363,31 +394,45 @@ export class PolicyGuard implements Guard {
     return info ? { node_chain: info.chain } : {};
   }
 
-  private async read(call: GuardedCall, args: Record<string, unknown>, mode: Mode): Promise<{ state: Record<string, unknown>; spend: Spend }> {
+  private async readSpend(call: GuardedCall, args: Record<string, unknown>): Promise<Node> {
     const { phoenixd, vault } = this.options;
-    const ledger = mode === "paper" ? this.paper : this.ledger;
+    this.requireLock();
     if (call.batch && !vault) throw new VaultError(NOT_CONFIGURED);
     const batch = call.batch ? vault!.peek(call.batch) : undefined;
-    await reconcile(this.ledger, phoenixd, hash => this.active.has(hash)).catch(() => {});
-    const state: Record<string, unknown> = await this.nodeChain();
+    const takes = new Map(this.takes);
+    const found = await probe(this.ledger, phoenixd, hash => this.active.has(hash)).catch(() => []);
+    const chain = await this.nodeChain();
     const spend: Spend = {};
-
     const invoice = batch ? undefined : typeof args.invoice === "string" ? await phoenixd.decodeInvoice(args.invoice).catch(() => undefined) : undefined;
-    if (batch) spend.invoice = { chain: String(state.node_chain), amount_msat: batch.feeSat * 1000, payment_hash: batch.paymentHash.toLowerCase() };
+    if (batch) spend.invoice = { chain: String(chain.node_chain), amount_msat: batch.feeSat * 1000, payment_hash: batch.paymentHash.toLowerCase() };
     else if (invoice?.paymentHash) spend.invoice = { chain: invoice.chain, amount_msat: invoice.amount ?? null, payment_hash: invoice.paymentHash.toLowerCase() };
     const hash = spend.invoice?.payment_hash;
     if (hash && /^[0-9a-f]{64}$/.test(hash)) spend.paymentHash = hash;
+    const status = hash ? await phoenixd.getOutgoingByHash(hash).then(result => result.status, () => undefined) : undefined;
+    const rows = await history(phoenixd).catch(() => undefined);
+    return { chain, spend: { found, takes, spend, status, rows } };
+  }
+
+  // Inside the queue: what was read before it is judged against the ledger as it is now.
+  private async read(call: GuardedCall, mode: Mode, node: Node): Promise<{ state: Record<string, unknown>; spend: Spend }> {
+    const { found, takes, spend, status: seen, rows } = node.spend!;
+    const ledger = mode === "paper" ? this.paper : this.ledger;
+    await apply(this.ledger, found, hash => !this.active.has(hash) && this.takes.get(hash) === takes.get(hash)).catch(() => {});
+    const batch = call.batch ? this.options.vault!.peek(call.batch) : undefined;
+    const state: Record<string, unknown> = { ...node.chain };
     if (spend.invoice) state.invoice = spend.invoice;
+    const hash = spend.invoice?.payment_hash;
 
     const holds = await ledger.read().catch(() => undefined);
-    const status = hash ? await phoenixd.getOutgoingByHash(hash).then(result => result.status, () => undefined) : undefined;
+    const known = holds?.find(hold => hold.paymentHash === hash);
+    // A settled hold is newer than any status that was read before the queue.
+    const status = known?.status === "settled" ? "succeeded" : seen;
     if (batch) {
       state.batch = { fee_paid: batch.paid || status === "succeeded" };
       spend.operation = batch.userOpHash.toLowerCase();
       state.evm = { safe: batch.safe, operation: batch.userOpHash, calls: batch.calls, gas: batch.gas, ...await this.spentEvm(mode, spend.operation) };
     }
     else {
-      const known = holds?.find(hold => hold.paymentHash === hash);
       // A payment that is held here may be unknown to Phoenixd for now.
       const outgoing = !known ? status : mode === "paper" ? "succeeded"
         : known.status !== "settled" && (status === "none" || status === "failed") ? "pending" : status;
@@ -395,8 +440,7 @@ export class PolicyGuard implements Guard {
     }
     if (holds) {
       const own = batch ? holds.find(hold => hold.paymentHash === hash && hold.tool === call.tool)?.paymentHash : undefined;
-      const rows = mode === "paper" ? [] : await history(phoenixd).catch(() => undefined);
-      if (rows) state.spent = { session_sat: ledger.sessionSat, daily_sat: dailySpend(rows, holds), held_sat: heldSpend(holds, own) };
+      if (mode === "paper" || rows) state.spent = { session_sat: ledger.sessionSat, daily_sat: dailySpend(mode === "paper" ? [] : rows!, holds), held_sat: heldSpend(holds, own) };
       state.open_unknown = holds.filter(hold => hold.status === "unknown").map(hold => hold.paymentHash);
     }
     return { state, spend };

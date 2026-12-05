@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { setTimeout as delay } from "node:timers/promises";
 import { readFile, stat, writeFile, mkdir } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
@@ -246,4 +247,168 @@ test("only one process can spend", { timeout: 20_000 }, async t => {
   const results = await Promise.all(children.map(child => new Promise(resolve => createInterface({ input: child.stdout }).once("line", resolve))));
   assert.deepEqual(results.sort(), ["paid", "spend_lock"]);
   await Promise.all(children.map(child => new Promise(resolve => { child.once("exit", resolve); child.stdin.end(); })));
+});
+
+const RACE = { timeout: 10_000 };
+const OTHER = "ef".repeat(32);
+const gates = [];
+const gate = () => { let open; const opened = new Promise(resolve => { open = resolve; }); gates.push(open); return { open, opened }; };
+const write = { tool: "create_invoice", kind: "write", args: { amountSat: 1 }, tools: TOOLS };
+
+// Invoices "a", "b" and "c" with their own hashes, so that spends can run at once.
+async function racing(t, options) {
+  // A test that fails must not leave a call waiting: the guard would not close.
+  const alive = setInterval(() => {}, 1000);
+  t.after(() => { clearInterval(alive); gates.splice(0).forEach(open => open()); });
+  const all = await setup(t, options);
+  all.phoenixd.decodeInvoice = async invoice => ({ chain: "testnet3", amount: 10_000, paymentHash: { b: OTHER, c: "12".repeat(32) }[invoice] ?? HASH });
+  return all;
+}
+
+// The first payment history read waits and returns what there was when it began.
+function hangHistory(phoenixd) {
+  const started = gate(), release = gate(), list = phoenixd.listOutgoing;
+  let first = true;
+  phoenixd.listOutgoing = async query => {
+    if (!first) return list(query);
+    first = false;
+    const rows = await list(query);
+    started.open();
+    await release.opened;
+    return rows;
+  };
+  return { started: started.opened, release: release.open };
+}
+
+const sentFor = (engine, invoice) => engine.calls.filter(call => call.args.invoice === invoice).at(-1).snapshot;
+
+test("a hung history holds neither a started payment nor the next calls", RACE, async t => {
+  const { engine, phoenixd, guard, send } = await racing(t, { mode: "observe" });
+  engine.answer = { ...engine.answer, mode: "observe" };
+  const paying = gate(), paid = gate();
+  const running = guard.run(pay("b"), async () => { paying.open(); await paid.opened; return { recipientAmountSat: 10, routingFeeSat: 1 }; });
+  await paying.opened;
+  const history = hangHistory(phoenixd);
+  const hung = send("a");
+  await history.started;
+  await guard.run(write, async () => ({}));
+  paid.open();
+  await running;
+  await send("c");
+  assert.deepEqual(sentFor(engine, "c").spent, { session_sat: 11, daily_sat: 11, held_sat: 0 });
+  history.release();
+  await hung;
+});
+
+test("a switch to observe before the queue reads the node chain outside it", RACE, async t => {
+  const { engine, phoenixd, guard, config } = await racing(t);
+  const paying = gate(), paid = gate(), deciding = gate(), decided = gate(), asked = gate(), answered = gate();
+  const running = guard.run(pay("a"), async () => { paying.open(); await paid.opened; return {}; });
+  await paying.opened;
+  const decide = engine.decide;
+  engine.decide = async call => { if (call.tool === "prepare_batch") { deciding.open(); await decided.opened; } return decide(call); };
+  const blocker = guard.run({ tool: "prepare_batch", kind: "write", args: { calls: [] }, tools: TOOLS }, async () => ({}));
+  await deciding.opened;
+  const read = gate(), modeOf = guard.modeOf.bind(guard);
+  guard.modeOf = async tool => { const mode = await modeOf(tool); if (tool === "create_invoice") read.open(); return mode; };
+  const switched = guard.run(write, async () => ({}));
+  await read.opened;
+  await writeFile(config, policyYaml("observe"));
+  phoenixd.getInfo = async () => { asked.open(); await answered.opened; return { chain: "testnet3" }; };
+  decided.open();
+  await blocker;
+  await asked.opened;
+  paid.open();
+  await running;
+  answered.open();
+  await switched;
+  assert.equal(engine.calls.find(call => call.tool === "create_invoice").snapshot.node_chain, "testnet3");
+});
+
+test("an invoice paid after it was read as unpaid is seen as succeeded", RACE, async t => {
+  const { engine, phoenixd, send } = await racing(t);
+  const history = hangHistory(phoenixd);
+  const late = send("a");
+  await history.started;
+  await send("a");
+  history.release();
+  await late;
+  const snapshot = engine.calls.at(-1).snapshot;
+  assert.equal(snapshot.outgoing_status, "succeeded");
+  assert.deepEqual(snapshot.spent, { session_sat: 11, daily_sat: 11, held_sat: 0 });
+});
+
+test("a fee paid after the batch was judged unpaid is seen as paid", RACE, async t => {
+  const { engine, phoenixd, guard, send } = await racing(t, { vault: fakeVault() });
+  const history = hangHistory(phoenixd);
+  const late = guard.run(commit, async () => ({ status: "committed" }));
+  await history.started;
+  await send("a");
+  history.release();
+  await late;
+  assert.deepEqual(engine.calls.at(-1).snapshot.batch, { fee_paid: true });
+});
+
+for (const [status, cost] of [["failed", 0], ["failed", 16], ["succeeded", 0], ["succeeded", 16]]) {
+  test(`a stale ${status} does not override a retry of cost ${cost}`, RACE, async t => {
+    const { engine, phoenixd, guard, send, holds } = await racing(t);
+    const lose = () => guard.run(pay("a"), async () => { throw new PaymentUnknownError("timeout"); });
+    await assert.rejects(lose(), PaymentUnknownError);
+    let reads = 0;
+    phoenixd.getOutgoingByHash = async hash => ({ status: hash === HASH && !reads++ ? status : "pending", sentSat: 3 });
+    const history = hangHistory(phoenixd);
+    const stale = send("b");
+    await history.started;
+    engine.answer = { ...engine.answer, cost_sat: cost };
+    await assert.rejects(lose(), PaymentUnknownError);
+    engine.answer = { ...engine.answer, cost_sat: 16 };
+    history.release();
+    await stale;
+    assert.deepEqual((await holds()).filter(h => h.paymentHash === HASH).map(h => [h.status, h.sat]), [["unknown", 16]]);
+  });
+}
+
+test("a stale failed does not delete a hold that another call has settled", RACE, async t => {
+  const { phoenixd, guard, send, holds } = await racing(t);
+  await assert.rejects(guard.run(pay("a"), async () => { throw new PaymentUnknownError("timeout"); }), PaymentUnknownError);
+  let reads = 0;
+  phoenixd.getOutgoingByHash = async hash => hash !== HASH ? { status: "none" } : reads++ ? { status: "succeeded", sentSat: 3 } : { status: "failed" };
+  const history = hangHistory(phoenixd);
+  const stale = send("b");
+  await history.started;
+  await send("c");
+  history.release();
+  await stale;
+  assert.deepEqual((await holds()).filter(h => h.paymentHash === HASH).map(h => [h.status, h.sat]), [["settled", 3]]);
+});
+
+test("a payment settled after the history was read counts in the daily sum", RACE, async t => {
+  const { engine, phoenixd, send } = await racing(t);
+  const history = hangHistory(phoenixd);
+  const late = send("a");
+  await history.started;
+  await send("b");
+  history.release();
+  await late;
+  assert.deepEqual(sentFor(engine, "a").spent, { session_sat: 11, daily_sat: 11, held_sat: 0 });
+});
+
+test("of two spends at once the second sees the hold of the first", RACE, async t => {
+  const { engine, guard } = await racing(t);
+  const paid = gate();
+  const run = invoice => guard.run(pay(invoice), async () => { await paid.opened; return {}; });
+  const both = [run("a"), run("b")];
+  while (engine.calls.length < 2) await delay(5);
+  paid.open();
+  await Promise.all(both);
+  assert.deepEqual(engine.calls.map(call => call.snapshot.spent.held_sat), [0, 16]);
+});
+
+test("without the spend lock Phoenixd is not read", RACE, async t => {
+  const { state, config } = await racing(t);
+  const phoenixd = fakePhoenixd();
+  for (const read of ["getInfo", "decodeInvoice", "getOutgoingByHash", "listOutgoing"]) phoenixd[read] = async () => assert.fail(read);
+  const other = await createGuard({ engine: fakeEngine(), phoenixd, config, stateDir: state });
+  t.after(() => other.close());
+  await assert.rejects(other.run(pay("a"), async () => assert.fail("ran")), { code: "spend_lock" });
 });
